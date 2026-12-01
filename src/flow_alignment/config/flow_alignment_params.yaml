@@ -20,6 +20,6 @@ flow_alignment_node:
     normal_max_nn: 15
 
     # ---- 保存（CloudCompare 直接查看）----
-    data_saved_dir: ""           # 例如 /home/trf/.../flow_alignment_out
+    data_saved_dir: ""           # 例如 /.../flow_alignment_out
     enable_aligned_saving: false # true 时保存 aligned_<stamp>.ply（对齐后白膜）
     enable_map_saving: false     # true 时保存 map_<stamp>.ply（窗口合并点云）

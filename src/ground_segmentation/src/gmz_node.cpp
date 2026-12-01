@@ -73,7 +73,7 @@ private:
         auto start_time = std::chrono::high_resolution_clock::now();
 
         // 1. 检查输入是否为空
-        if (msg->points.empty()) {
+        if (msg->points.size() < 3) {
             RCLCPP_WARN(this->get_logger(), "[?] Scaped empty point cloud message.");
             return;
         }
@@ -308,10 +308,9 @@ private:
 
         // 4. 序列化：Open3D 点云转 ROS 2 消息并发布
         // 发布稀疏地面点云 (加速后续泊松重建)
+        auto ground_msg = pc_msgs::msg::O3DPointCloud();
+        ground_msg.header = msg->header;
         if (!sparse_ground_pcd->points_.empty()) {
-            auto ground_msg = pc_msgs::msg::O3DPointCloud();
-            ground_msg.header = msg->header;
-
             ground_msg.points.reserve(sparse_ground_pcd->points_.size() * 3);
             for (const auto& point : sparse_ground_pcd->points_) {
                 ground_msg.points.push_back(static_cast<float>(point.x()));
@@ -327,16 +326,17 @@ private:
                     ground_msg.colors.push_back(static_cast<float>(color.z()));
                 }
             }
-            ground_pub_->publish(ground_msg);
-        }
-
-        // 发布非地面点云（若为空则仅发布地面点云并告警）
-        if (non_ground_pcd->points_.empty()) {
-            RCLCPP_WARN(this->get_logger(), "[?] Empty non-ground point cloud. Ground published, skipped non-ground publish.");
         } else {
-            auto non_ground_msg = pc_msgs::msg::O3DPointCloud();
-            non_ground_msg.header = msg->header;
+            RCLCPP_WARN(this->get_logger(), "[?] Empty ground point cloud. Publishing empty ground message.");
+        }
+        ground_pub_->publish(ground_msg);
 
+        // 发布非地面点云（即使为空也发送空消息包，避免下游聚类与重建时间同步卡死）
+        auto non_ground_msg = pc_msgs::msg::O3DPointCloud();
+        non_ground_msg.header = msg->header;
+        if (non_ground_pcd->points_.empty()) {
+            RCLCPP_WARN(this->get_logger(), "[?] Empty non-ground point cloud. Publishing empty non-ground message.");
+        } else {
             non_ground_msg.points.reserve(non_ground_pcd->points_.size() * 3);
             for (const auto& point : non_ground_pcd->points_) {
                 non_ground_msg.points.push_back(static_cast<float>(point.x()));
@@ -352,8 +352,8 @@ private:
                     non_ground_msg.colors.push_back(static_cast<float>(color.z()));
                 }
             }
-            non_ground_pub_->publish(non_ground_msg);
         }
+        non_ground_pub_->publish(non_ground_msg);
 
         // 耗时统计
         auto end_time = std::chrono::high_resolution_clock::now();

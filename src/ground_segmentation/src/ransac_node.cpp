@@ -50,7 +50,7 @@ public:
 private:
     void pointcloud_callback(const pc_msgs::msg::O3DPointCloud::SharedPtr msg) const {
         // 1. 检查输入是否为空
-        if (msg->points.empty()) {
+        if (msg->points.size() < 3) {
             RCLCPP_WARN(this->get_logger(), "[?] Scaped empty point cloud message.");
             return;
         }
@@ -105,36 +105,35 @@ private:
             ground_pcd = std::make_shared<open3d::geometry::PointCloud>();
         }
 
-        if (non_ground_pcd->points_.empty()) {
-            RCLCPP_WARN(this->get_logger(), "[?] Empty non-ground point cloud. Scaped publish.");
-            return;
-        }
-
         // 4. 序列化：Open3D 点云转 ROS 2 消息并发布
 
         // 发布地面点云
-        if (!ground_pcd->points_.empty()) {
-            auto ground_msg = pc_msgs::msg::O3DPointCloud();
-            ground_msg.header = msg->header; // 关键：完全继承原始时间戳和 frame_id
-
+        auto ground_msg = pc_msgs::msg::O3DPointCloud();
+        ground_msg.header = msg->header; // 关键：完全继承原始时间戳和 frame_id
+        if (ground_pcd->points_.empty()) {
+            RCLCPP_WARN(this->get_logger(), "[?] Empty ground point cloud. Publishing empty ground message.");
+        } else {
             ground_msg.points.reserve(ground_pcd->points_.size() * 3);
             for (const auto& point : ground_pcd->points_) {
                 ground_msg.points.push_back(static_cast<float>(point.x()));
                 ground_msg.points.push_back(static_cast<float>(point.y()));
                 ground_msg.points.push_back(static_cast<float>(point.z()));
             }
-            ground_pub_->publish(ground_msg);
         }
+        ground_pub_->publish(ground_msg);
 
-        // 发布非地面点云
+        // 发布非地面点云（即使为空也发送空消息包，避免下游聚类与重建时间同步卡死）
         auto non_ground_msg = pc_msgs::msg::O3DPointCloud();
         non_ground_msg.header = msg->header; // 关键：完全继承原始时间戳和 frame_id
-
-        non_ground_msg.points.reserve(non_ground_pcd->points_.size() * 3);
-        for (const auto& point : non_ground_pcd->points_) {
-            non_ground_msg.points.push_back(static_cast<float>(point.x()));
-            non_ground_msg.points.push_back(static_cast<float>(point.y()));
-            non_ground_msg.points.push_back(static_cast<float>(point.z()));
+        if (non_ground_pcd->points_.empty()) {
+            RCLCPP_WARN(this->get_logger(), "[?] Empty non-ground point cloud. Publishing empty non-ground message.");
+        } else {
+            non_ground_msg.points.reserve(non_ground_pcd->points_.size() * 3);
+            for (const auto& point : non_ground_pcd->points_) {
+                non_ground_msg.points.push_back(static_cast<float>(point.x()));
+                non_ground_msg.points.push_back(static_cast<float>(point.y()));
+                non_ground_msg.points.push_back(static_cast<float>(point.z()));
+            }
         }
         non_ground_pub_->publish(non_ground_msg);
 

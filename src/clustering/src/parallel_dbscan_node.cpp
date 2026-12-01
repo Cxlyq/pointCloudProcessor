@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
@@ -62,125 +63,127 @@ public:
 private:
     void pointcloud_callback(const pc_msgs::msg::O3DPointCloud::SharedPtr msg) const {
         auto start_time = std::chrono::high_resolution_clock::now();
-        // 1. 检查输入
-        if (msg->points.empty()) {
-            RCLCPP_WARN(this->get_logger(), "[?] Received no points message. Scaped clustering.");
-            return;
-        }
-
-        size_t num_points = msg->points.size() / 3;
-
-        // 2 & 3. 特征工程：极坐标特征物理量纲对齐与距离密度平衡
-        auto feature_pcd = std::make_shared<open3d::geometry::PointCloud>();
-        feature_pcd->points_.reserve(num_points);
-
-        for (size_t i = 0; i < num_points; ++i) {
-            double x = msg->points[i * 3 + 0];
-            double y = msg->points[i * 3 + 1];
-            double z = msg->points[i * 3 + 2];
-
-            double r = std::hypot(x, y, z);
-            double theta = std::atan2(y, x);
-            double r_safe = std::max(r, 1e-6);
-            double phi = std::asin(z / r_safe);
-
-            // 距离密度平衡缩放：在远端平衡点云稀疏度，在近端拉开特征间距
-            double effective_r = enable_range_balancing_ ? std::sqrt(r_safe * r_ref_) : r_safe;
-
-            double r_meter = r;
-            double theta_meter = effective_r * theta;
-            double phi_meter = effective_r * phi;
-
-            // 存入虚拟点云
-            feature_pcd->points_.emplace_back(
-                r_meter * r_weight_,
-                theta_meter * theta_weight_,
-                phi_meter * phi_weight_
-            );
-        }
-
-        // 4. 执行 DBSCAN 聚类
+        const size_t num_points = msg->points.size() / 3;
         std::vector<int> labels;
-        try {
-            labels = feature_pcd->ClusterDBSCAN(cluster_eps_, cluster_min_samples_, false);
-        } catch (const std::exception& e) {
-            RCLCPP_ERROR(this->get_logger(), "[!] Failed to clustering: %s", e.what());
-            return;
-        }
+        int max_label = -1;
 
-        // 4.5 过滤超标巨型团 (基于最大点数 cluster_max_samples_ 与最大外接盒尺寸 max_cluster_extent_)
-        if (!labels.empty() && (cluster_max_samples_ > 0 || max_cluster_extent_ > 0.0)) {
-            std::vector<size_t> cluster_counts;
-            std::vector<double> min_x, max_x, min_y, max_y, min_z, max_z;
+        // 1. 检查输入（空包或不足一个完整三维点时直接透传空聚类结果，避免下游同步阻塞）
+        if (num_points == 0) {
+            RCLCPP_WARN(this->get_logger(), "[?] Received empty point cloud message. Publishing empty clustered message.");
+        } else {
+            // 2 & 3. 特征工程：极坐标特征物理量纲对齐与距离密度平衡
+            auto feature_pcd = std::make_shared<open3d::geometry::PointCloud>();
+            feature_pcd->points_.reserve(num_points);
 
-            int current_max = *std::max_element(labels.begin(), labels.end());
-            if (current_max >= 0) {
-                size_t num_labels = current_max + 1;
-                cluster_counts.resize(num_labels, 0);
-                min_x.resize(num_labels, 1e9); max_x.resize(num_labels, -1e9);
-                min_y.resize(num_labels, 1e9); max_y.resize(num_labels, -1e9);
-                min_z.resize(num_labels, 1e9); max_z.resize(num_labels, -1e9);
+            for (size_t i = 0; i < num_points; ++i) {
+                double x = msg->points[i * 3 + 0];
+                double y = msg->points[i * 3 + 1];
+                double z = msg->points[i * 3 + 2];
 
-                for (size_t i = 0; i < num_points; ++i) {
-                    int label = labels[i];
-                    if (label < 0) continue;
+                double r = std::hypot(x, y, z);
+                double theta = std::atan2(y, x);
+                double r_safe = std::max(r, 1e-6);
+                double phi = std::asin(z / r_safe);
 
-                    cluster_counts[label]++;
+                // 距离密度平衡缩放：在远端平衡点云稀疏度，在近端拉开特征间距
+                double effective_r = enable_range_balancing_ ? std::sqrt(r_safe * r_ref_) : r_safe;
 
-                    double x = msg->points[i * 3 + 0];
-                    double y = msg->points[i * 3 + 1];
-                    double z = msg->points[i * 3 + 2];
+                double r_meter = r;
+                double theta_meter = effective_r * theta;
+                double phi_meter = effective_r * phi;
 
-                    min_x[label] = std::min(min_x[label], x);
-                    max_x[label] = std::max(max_x[label], x);
-                    min_y[label] = std::min(min_y[label], y);
-                    max_y[label] = std::max(max_y[label], y);
-                    min_z[label] = std::min(min_z[label], z);
-                    max_z[label] = std::max(max_z[label], z);
-                }
+                // 存入虚拟点云
+                feature_pcd->points_.emplace_back(
+                    r_meter * r_weight_,
+                    theta_meter * theta_weight_,
+                    phi_meter * phi_weight_
+                );
+            }
 
-                // 标记超标类别
-                std::vector<bool> is_invalid(num_labels, false);
-                for (size_t l = 0; l < num_labels; ++l) {
-                    if (cluster_counts[l] == 0) continue;
+            // 4. 执行 DBSCAN 聚类
+            try {
+                labels = feature_pcd->ClusterDBSCAN(cluster_eps_, cluster_min_samples_, false);
+            } catch (const std::exception& e) {
+                RCLCPP_ERROR(this->get_logger(), "[!] Failed to clustering: %s. Publishing empty clustered message.", e.what());
+                labels.clear();
+            }
 
-                    if (cluster_max_samples_ > 0 && cluster_counts[l] > static_cast<size_t>(cluster_max_samples_)) {
-                        is_invalid[l] = true;
-                        continue;
+            // 4.5 过滤超标巨型团 (基于最大点数 cluster_max_samples_ 与最大外接盒尺寸 max_cluster_extent_)
+            if (!labels.empty() && labels.size() == num_points &&
+                (cluster_max_samples_ > 0 || max_cluster_extent_ > 0.0)) {
+                std::vector<size_t> cluster_counts;
+                std::vector<double> min_x, max_x, min_y, max_y, min_z, max_z;
+
+                int current_max = *std::max_element(labels.begin(), labels.end());
+                if (current_max >= 0) {
+                    size_t num_labels = current_max + 1;
+                    cluster_counts.resize(num_labels, 0);
+                    min_x.resize(num_labels, 1e9); max_x.resize(num_labels, -1e9);
+                    min_y.resize(num_labels, 1e9); max_y.resize(num_labels, -1e9);
+                    min_z.resize(num_labels, 1e9); max_z.resize(num_labels, -1e9);
+
+                    for (size_t i = 0; i < num_points; ++i) {
+                        int label = labels[i];
+                        if (label < 0) continue;
+
+                        cluster_counts[label]++;
+
+                        double x = msg->points[i * 3 + 0];
+                        double y = msg->points[i * 3 + 1];
+                        double z = msg->points[i * 3 + 2];
+
+                        min_x[label] = std::min(min_x[label], x);
+                        max_x[label] = std::max(max_x[label], x);
+                        min_y[label] = std::min(min_y[label], y);
+                        max_y[label] = std::max(max_y[label], y);
+                        min_z[label] = std::min(min_z[label], z);
+                        max_z[label] = std::max(max_z[label], z);
                     }
 
-                    if (max_cluster_extent_ > 0.0) {
-                        double dx = max_x[l] - min_x[l];
-                        double dy = max_y[l] - min_y[l];
-                        double dz = max_z[l] - min_z[l];
-                        double max_extent = std::max({dx, dy, dz});
-                        if (max_extent > max_cluster_extent_) {
+                    // 标记超标类别
+                    std::vector<bool> is_invalid(num_labels, false);
+                    for (size_t l = 0; l < num_labels; ++l) {
+                        if (cluster_counts[l] == 0) continue;
+
+                        if (cluster_max_samples_ > 0 && cluster_counts[l] > static_cast<size_t>(cluster_max_samples_)) {
                             is_invalid[l] = true;
+                            continue;
+                        }
+
+                        if (max_cluster_extent_ > 0.0) {
+                            double dx = max_x[l] - min_x[l];
+                            double dy = max_y[l] - min_y[l];
+                            double dz = max_z[l] - min_z[l];
+                            double max_extent = std::max({dx, dy, dz});
+                            if (max_extent > max_cluster_extent_) {
+                                is_invalid[l] = true;
+                            }
+                        }
+                    }
+
+                    // 将超标团的点重置为 -1 噪声
+                    for (size_t i = 0; i < labels.size(); ++i) {
+                        int l = labels[i];
+                        if (l >= 0 && is_invalid[l]) {
+                            labels[i] = -1;
                         }
                     }
                 }
-
-                // 将超标团的点重置为 -1 噪声
-                for (size_t i = 0; i < labels.size(); ++i) {
-                    int l = labels[i];
-                    if (l >= 0 && is_invalid[l]) {
-                        labels[i] = -1;
-                    }
-                }
             }
-        }
 
-        // 获取最大类标签
-        int max_label = -1;
-        if (!labels.empty()) {
-            max_label = *std::max_element(labels.begin(), labels.end());
+            // 获取最大类标签
+            if (!labels.empty() && labels.size() == num_points) {
+                max_label = *std::max_element(labels.begin(), labels.end());
+            }
         }
 
         // 5. 构建并发布带有聚类标签的自定义消息
         auto out_msg = pc_msgs::msg::ClusteredPointCloud();
         out_msg.header = msg->header;
-        out_msg.points = msg->points;
-        out_msg.labels.assign(labels.begin(), labels.end());
+        if (num_points > 0 && labels.size() == num_points) {
+            out_msg.points.assign(msg->points.begin(), msg->points.begin() + static_cast<std::ptrdiff_t>(num_points * 3));
+            out_msg.labels.assign(labels.begin(), labels.end());
+        }
         out_msg.max_label = max_label;
 
         publisher_->publish(out_msg);
@@ -192,7 +195,7 @@ private:
         double elapsed_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
         RCLCPP_INFO(this->get_logger(),
             "[STAGE-DONE] clustering: Frame %zu processed | Input: %zu, Clusters: %d | Time: %.2f ms",
-            c_frame_seq, num_points, num_clusters, elapsed_ms);
+            c_frame_seq, (num_points > 0 && labels.size() == num_points) ? num_points : 0, num_clusters, elapsed_ms);
     }
 
     double r_ref_;

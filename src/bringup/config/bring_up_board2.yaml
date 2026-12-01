@@ -6,10 +6,10 @@
 bringup_node:
   ros__parameters:
     launch_interval_sec: 3.0
-    shutdown_in_reverse: false
+    shutdown_in_reverse: true
 
     # 终端输出与过滤设置
-    global_show_output: true
+    global_show_output: false
     global_log_level: "INFO" # 可设为 "WARN" 仅查看告警与异常
     enable_color_prefix: true
 

@@ -4,7 +4,7 @@ bringup_node:
     launch_interval_sec: 3.0
 
     # 优雅退出时是否以拉起顺序的反向顺序关闭 (true: 逆序关闭, false: 顺序关闭)
-    shutdown_in_reverse: false
+    shutdown_in_reverse: true
 
     # 可选：显式自定义拉起顺序列表（若非空则优先使用此顺序；留空时根据各节点 priority 数值升序拉起）
     # custom_launch_order: []
@@ -56,14 +56,14 @@ bringup_node:
     # =========================================================================
 
     # 1. 最终可视化节点 (消费 /flow/aligned_mesh)
-    visualization_enable: false
+    visualization_enable: true
     visualization_priority: 1
     visualization_show_output: true
     visualization_log_level: ""
     visualization_launch: "v_vis.launch.py"
 
     # 2. 流式配准节点 (消费 /reconstruction/white_mesh, 生产 /flow/aligned_mesh)
-    flow_alignment_enable: false
+    flow_alignment_enable: true
     flow_alignment_priority: 2
     flow_alignment_show_output: true
     flow_alignment_log_level: ""
