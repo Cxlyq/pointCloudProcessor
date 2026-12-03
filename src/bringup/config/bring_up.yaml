@@ -3,7 +3,7 @@ bringup_node:
     # 依次拉起节点的时间间隔 (单位: 秒)
     launch_interval_sec: 3.0
 
-    # 优雅退出时是否以拉起顺序的反向顺序关闭 (true: 逆序关闭, false: 顺序关闭)
+    # 退出时是否以拉起顺序的反向顺序关闭 (true: 逆序关闭, false: 顺序关闭)
     shutdown_in_reverse: true
 
     # 可选：显式自定义拉起顺序列表（若非空则优先使用此顺序；留空时根据各节点 priority 数值升序拉起）
