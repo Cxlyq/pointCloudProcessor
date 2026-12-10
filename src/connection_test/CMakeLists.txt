@@ -12,10 +12,18 @@ find_package(pc_msgs REQUIRED)
 find_package(rclcpp REQUIRED)
 
 add_executable(mesh_publisher src/mesh_publisher.cpp)
-ament_target_dependencies(mesh_publisher rclcpp pc_msgs std_msgs)
+target_link_libraries(mesh_publisher PUBLIC
+  rclcpp::rclcpp
+  ${pc_msgs_TARGETS}
+  ${std_msgs_TARGETS}
+)
 
 add_executable(mesh_subscriber src/mesh_subscriber.cpp)
-ament_target_dependencies(mesh_subscriber rclcpp pc_msgs std_msgs)
+target_link_libraries(mesh_subscriber PUBLIC
+  rclcpp::rclcpp
+  ${pc_msgs_TARGETS}
+  ${std_msgs_TARGETS}
+)
 
 install(TARGETS
         mesh_publisher

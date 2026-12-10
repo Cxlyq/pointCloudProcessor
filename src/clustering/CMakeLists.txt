@@ -18,17 +18,16 @@ target_include_directories(parallel_dbscan_node PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:include>)
 target_compile_features(parallel_dbscan_node PUBLIC c_std_99 cxx_std_17)  # Require C99 and C++17
-ament_target_dependencies(
-  parallel_dbscan_node
-  "rclcpp"
-  "pc_msgs"
-)
 target_include_directories(parallel_dbscan_node PUBLIC
         ${Open3D_INCLUDE_DIRS}
         ${EIGEN3_INCLUDE_DIRS}
 )
 
-target_link_libraries(parallel_dbscan_node ${Open3D_LIBRARIES})
+target_link_libraries(parallel_dbscan_node
+  ${Open3D_LIBRARIES}
+  rclcpp::rclcpp
+  ${pc_msgs_TARGETS}
+)
 
 install(TARGETS parallel_dbscan_node
   DESTINATION lib/${PROJECT_NAME})

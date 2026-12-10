@@ -15,18 +15,24 @@ find_package(Open3D REQUIRED)
 list(APPEND CMAKE_PREFIX_PATH "/usr/local")
 
 add_executable(ransac_node src/ransac_node.cpp)
-ament_target_dependencies(ransac_node rclcpp pc_msgs)
 target_include_directories(ransac_node PUBLIC ${Open3D_INCLUDE_DIRS})
-target_link_libraries(ransac_node ${Open3D_LIBRARIES})
+target_link_libraries(ransac_node
+        ${Open3D_LIBRARIES}
+        rclcpp::rclcpp
+        ${pc_msgs_TARGETS}
+)
 install(TARGETS
         ransac_node
         DESTINATION lib/${PROJECT_NAME}
 )
 
 add_executable(gmz_node src/gmz_node.cpp)
-ament_target_dependencies(gmz_node rclcpp pc_msgs)
 target_include_directories(gmz_node PUBLIC ${Open3D_INCLUDE_DIRS})
-target_link_libraries(gmz_node ${Open3D_LIBRARIES})
+target_link_libraries(gmz_node
+        ${Open3D_LIBRARIES}
+        rclcpp::rclcpp
+        ${pc_msgs_TARGETS}
+)
 install(TARGETS
         gmz_node
         DESTINATION lib/${PROJECT_NAME}

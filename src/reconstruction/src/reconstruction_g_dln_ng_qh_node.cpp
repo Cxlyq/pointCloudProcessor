@@ -10,9 +10,15 @@
 
 #include "rclcpp/rclcpp.hpp"
 // 引入 message_filters 实现时间同步
+#if __has_include("message_filters/subscriber.hpp")
+#include "message_filters/subscriber.hpp"
+#include "message_filters/sync_policies/approximate_time.hpp"
+#include "message_filters/synchronizer.hpp"
+#else
 #include "message_filters/subscriber.h"
 #include "message_filters/sync_policies/approximate_time.h"
 #include "message_filters/synchronizer.h"
+#endif
 
 #include "pc_msgs/msg/o3_d_point_cloud.hpp"
 #include "pc_msgs/msg/clustered_point_cloud.hpp"
@@ -55,8 +61,13 @@ public:
         auto qos = rclcpp::QoS(rclcpp::KeepLast(5))
             .reliable()
             .durability_volatile();
+#if __has_include("message_filters/subscriber.hpp")
+        ground_sub_.subscribe(this, sub_g_topic, qos);
+        cluster_sub_.subscribe(this, sub_c_topic, qos);
+#else
         ground_sub_.subscribe(this, sub_g_topic, qos.get_rmw_qos_profile());
         cluster_sub_.subscribe(this, sub_c_topic, qos.get_rmw_qos_profile());
+#endif
 
         // 队列大小设为 10
         sync_ = std::make_shared<message_filters::Synchronizer<SyncPolicy>>(SyncPolicy(10), ground_sub_, cluster_sub_);

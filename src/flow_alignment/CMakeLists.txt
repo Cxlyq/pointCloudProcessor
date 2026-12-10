@@ -18,17 +18,16 @@ list(APPEND CMAKE_PREFIX_PATH "/usr/local")
 
 # ---- 节点可执行 ----
 add_executable(flow_alignment_node src/flow_alignment_node.cpp)
-ament_target_dependencies(
-        flow_alignment_node
-        "rclcpp"
-        "std_msgs"
-        "pc_msgs"
-)
 target_include_directories(flow_alignment_node PUBLIC
         ${Open3D_INCLUDE_DIRS}
         ${EIGEN3_INCLUDE_DIRS}
 )
-target_link_libraries(flow_alignment_node ${Open3D_LIBRARIES})
+target_link_libraries(flow_alignment_node
+        ${Open3D_LIBRARIES}
+        rclcpp::rclcpp
+        ${std_msgs_TARGETS}
+        ${pc_msgs_TARGETS}
+)
 target_compile_features(flow_alignment_node PUBLIC c_std_99 cxx_std_17)
 
 install(TARGETS

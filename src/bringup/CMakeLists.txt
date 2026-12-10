@@ -16,10 +16,9 @@ target_include_directories(bringup_node PUBLIC
   $<INSTALL_INTERFACE:include>)
 target_compile_features(bringup_node PUBLIC c_std_99 cxx_std_17)
 
-ament_target_dependencies(
-  bringup_node
-  "rclcpp"
-  "pc_msgs"
+target_link_libraries(bringup_node PUBLIC
+  rclcpp::rclcpp
+  ${pc_msgs_TARGETS}
 )
 
 install(TARGETS bringup_node

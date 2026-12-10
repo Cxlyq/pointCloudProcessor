@@ -19,12 +19,17 @@ gmz_node:
 
     # GMZ 算法参数
     grid_size: 20.0
-    height_threshold: 0.8
+    height_threshold: 1.5
     enable_outlier_suppression: true
     outlier_z_threshold: 3.0
     enable_slope_interpolation: true
+    enable_roof_suppression: true
+    roof_max_step_slope: 0.35
+    roof_step_tolerance: 2.5
+    roof_max_cells: 60
+    roof_min_height_diff: 5.0
     # 保存点云功能
-    data_saved_dir: ""
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/04/"
     enable_sparse_ground_points_saving: false
     enable_ground_points_saving: false
-    enable_non_ground_points_saving: false
+    enable_non_ground_points_saving: true

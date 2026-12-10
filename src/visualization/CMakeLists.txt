@@ -37,6 +37,8 @@ target_link_libraries(visualization_node
         ${Open3D_LIBRARIES}
         ${OpenCV_LIBS}
         Threads::Threads
+        rclcpp::rclcpp
+        ${pc_msgs_TARGETS}
 )
 if(WIN32)
   target_link_libraries(visualization_node
@@ -55,11 +57,6 @@ elseif(UNIX AND NOT APPLE)
   )
 endif()
 target_compile_features(visualization_node PUBLIC c_std_99 cxx_std_17)  # Require C99 and C++17
-ament_target_dependencies(
-  visualization_node
-  "rclcpp"
-  "pc_msgs"
-)
 
 install(TARGETS visualization_node
   DESTINATION lib/${PROJECT_NAME})

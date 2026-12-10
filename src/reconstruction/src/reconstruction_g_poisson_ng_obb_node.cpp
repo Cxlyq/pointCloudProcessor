@@ -11,9 +11,15 @@
 
 #include "rclcpp/rclcpp.hpp"
 // 引入 message_filters 实现时间同步
+#if __has_include("message_filters/subscriber.hpp")
+#include "message_filters/subscriber.hpp"
+#include "message_filters/sync_policies/approximate_time.hpp"
+#include "message_filters/synchronizer.hpp"
+#else
 #include "message_filters/subscriber.h"
 #include "message_filters/sync_policies/approximate_time.h"
 #include "message_filters/synchronizer.h"
+#endif
 
 #include "pc_msgs/msg/o3_d_point_cloud.hpp"
 #include "pc_msgs/msg/clustered_point_cloud.hpp"
@@ -45,6 +51,8 @@ public:
         this->declare_parameter<double>("sub_ground_clearance", 0.5);
         this->declare_parameter<bool>("enable_obb_ground_clamp", true);
         this->declare_parameter<double>("obb_ground_clearance", 0.1);
+        this->declare_parameter<bool>("use_upright_obb", true);
+        this->declare_parameter<double>("min_obb_xy_extent", 6.0);
 
         // 泊松重建(地面)特有参数
         this->declare_parameter<int>("poisson_depth", 8);
@@ -67,6 +75,8 @@ public:
         sub_ground_clearance_ = this->get_parameter("sub_ground_clearance").as_double();
         enable_obb_ground_clamp_ = this->get_parameter("enable_obb_ground_clamp").as_bool();
         obb_ground_clearance_ = this->get_parameter("obb_ground_clearance").as_double();
+        use_upright_obb_ = this->get_parameter("use_upright_obb").as_bool();
+        min_obb_xy_extent_ = this->get_parameter("min_obb_xy_extent").as_double();
         poisson_depth_ = this->get_parameter("poisson_depth").as_int();
         normal_radius_ = this->get_parameter("normal_radius").as_double();
         normal_max_nn_ = this->get_parameter("normal_max_nn").as_int();
@@ -94,8 +104,13 @@ public:
         auto qos = rclcpp::QoS(rclcpp::KeepLast(5))
             .reliable()
             .durability_volatile();
+#if __has_include("message_filters/subscriber.hpp")
+        ground_sub_.subscribe(this, sub_g_topic, qos);
+        cluster_sub_.subscribe(this, sub_c_topic, qos);
+#else
         ground_sub_.subscribe(this, sub_g_topic, qos.get_rmw_qos_profile());
         cluster_sub_.subscribe(this, sub_c_topic, qos.get_rmw_qos_profile());
+#endif
 
         // 队列大小设为 10
         sync_ = std::make_shared<message_filters::Synchronizer<SyncPolicy>>(SyncPolicy(10), ground_sub_, cluster_sub_);
@@ -250,10 +265,19 @@ private:
 
                 auto cluster_pcd = cluster_pcd_full->SelectByIndex(cluster_indices);
 
-                // 使用 OBB 重建
+                // 使用 OBB 重建 (优先使用 2.5D 竖直旋转矩形 OBB，避免斜盒倾倒)
                 try {
-                    auto obb = cluster_pcd->GetOrientedBoundingBox();
-                    auto obb_mesh = open3d::geometry::TriangleMesh::CreateFromOrientedBoundingBox(obb);
+                    std::shared_ptr<open3d::geometry::TriangleMesh> obb_mesh;
+                    if (use_upright_obb_) {
+                        obb_mesh = reconstruction::create_upright_obb_mesh(
+                            *cluster_pcd, terrain_grid, min_obb_xy_extent_);
+                        if (!obb_mesh) {
+                            continue;
+                        }
+                    } else {
+                        auto obb = cluster_pcd->GetOrientedBoundingBox();
+                        obb_mesh = open3d::geometry::TriangleMesh::CreateFromOrientedBoundingBox(obb);
+                    }
 
                     // 对 OBB 顶点与三角面中心做地面高程防穿模抬升约束
                     if (enable_obb_ground_clamp_ && terrain_grid.valid()) {
@@ -367,6 +391,8 @@ private:
     double sub_ground_clearance_;
     bool enable_obb_ground_clamp_;
     double obb_ground_clearance_;
+    bool use_upright_obb_;
+    double min_obb_xy_extent_;
     int poisson_depth_;
     double normal_radius_;
     int normal_max_nn_;

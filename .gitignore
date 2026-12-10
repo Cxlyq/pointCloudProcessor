@@ -4,6 +4,7 @@ install/
 log/
 cmake-build-debug/
 dataset/
+__pycache__/
 *.glb
 *.ply
 utils/*.json

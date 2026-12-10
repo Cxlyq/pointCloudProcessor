@@ -13,8 +13,6 @@ sudo docker run -it --rm \
     --device=/dev/mali0:/dev/mali0 \
     --env="DISPLAY=$DISPLAY" \
     --env="QT_X11_NO_MITSHM=1" \
-    --env="http_proxy=http://192.168.10.1:10808" \
-    --env="https_proxy=http://192.168.10.1:10808" \
     --privileged \
     --volume="/tmp/.X11-unix:/tmp/.X11-unix:rw" \
     --volume="$HOST_WORK_DIR:$DOCKER_WORK_DIR" \

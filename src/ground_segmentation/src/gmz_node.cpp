@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <unordered_set>
+#include <queue>
 #include <cmath>
 #include <limits>
 #include <algorithm>
@@ -29,6 +31,11 @@ public:
         this->declare_parameter<bool>("enable_outlier_suppression", true);
         this->declare_parameter<double>("outlier_z_threshold", 3.0);
         this->declare_parameter<bool>("enable_slope_interpolation", true);
+        this->declare_parameter<bool>("enable_roof_suppression", true);
+        this->declare_parameter<double>("roof_max_step_slope", 0.35);
+        this->declare_parameter<double>("roof_step_tolerance", 2.5);
+        this->declare_parameter<int>("roof_max_cells", 60);
+        this->declare_parameter<double>("roof_min_height_diff", 5.0);
 
         this->declare_parameter<std::string>("data_saved_dir", "/home");
         this->declare_parameter<bool>("enable_sparse_ground_points_saving", false);
@@ -44,6 +51,11 @@ public:
         enable_outlier_suppression_ = this->get_parameter("enable_outlier_suppression").as_bool();
         outlier_z_threshold_ = this->get_parameter("outlier_z_threshold").as_double();
         enable_slope_interpolation_ = this->get_parameter("enable_slope_interpolation").as_bool();
+        enable_roof_suppression_ = this->get_parameter("enable_roof_suppression").as_bool();
+        roof_max_step_slope_ = this->get_parameter("roof_max_step_slope").as_double();
+        roof_step_tolerance_ = this->get_parameter("roof_step_tolerance").as_double();
+        roof_max_cells_ = this->get_parameter("roof_max_cells").as_int();
+        roof_min_height_diff_ = this->get_parameter("roof_min_height_diff").as_double();
         data_saved_dir_ = this->get_parameter("data_saved_dir").as_string();
         enable_sparse_ground_points_saving_ = this->get_parameter("enable_sparse_ground_points_saving").as_bool();
         enable_ground_points_saving_ = this->get_parameter("enable_ground_points_saving").as_bool();
@@ -137,13 +149,9 @@ private:
             }
         }
 
-        // 3.2a 邻域极低异常点抑制 & 提取待重建稀疏地面点
+        // 3.2a 邻域极低异常点抑制 & 屋顶孤岛抑制 & 提取待重建稀疏地面点
         std::unordered_map<uint64_t, double> clean_z_map;
         clean_z_map.reserve(grid_min_pt_idx_map.size());
-
-        auto sparse_ground_pcd = std::make_shared<open3d::geometry::PointCloud>();
-        sparse_ground_pcd->points_.reserve(grid_min_pt_idx_map.size());
-        if (has_colors) sparse_ground_pcd->colors_.reserve(grid_min_pt_idx_map.size());
 
         for (const auto& pair : grid_min_pt_idx_map) {
             const uint64_t key = pair.first;
@@ -183,7 +191,155 @@ private:
             }
 
             clean_z_map[key] = clean_z;
-            sparse_ground_pcd->points_.emplace_back(raw_pt.x(), raw_pt.y(), clean_z);
+        }
+
+        // 平滑边 BFS 屋顶孤岛检测与背景 IDW 回填
+        std::unordered_set<uint64_t> roof_cells;
+        if (enable_roof_suppression_ && !clean_z_map.empty()) {
+            std::unordered_set<uint64_t> visited;
+            visited.reserve(clean_z_map.size());
+
+            for (const auto& pair : clean_z_map) {
+                const uint64_t start_key = pair.first;
+                if (visited.count(start_key) > 0) continue;
+
+                std::vector<uint64_t> comp;
+                std::queue<uint64_t> q;
+                visited.insert(start_key);
+                q.push(start_key);
+
+                while (!q.empty()) {
+                    const uint64_t u = q.front();
+                    q.pop();
+                    comp.push_back(u);
+
+                    const int64_t ux = static_cast<int64_t>(u >> 32);
+                    const int64_t uy = static_cast<int64_t>(u & 0xFFFFFFFFULL);
+                    const auto& pu = pcd->points_[grid_min_pt_idx_map.at(u)];
+                    const double zu = clean_z_map.at(u);
+
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int64_t vx = ux + dx;
+                            const int64_t vy = uy + dy;
+                            if (vx < 0 || vy < 0) continue;
+                            const uint64_t v = (static_cast<uint64_t>(vx) << 32) | static_cast<uint64_t>(vy);
+                            if (visited.count(v) > 0) continue;
+                            auto vit = grid_min_pt_idx_map.find(v);
+                            if (vit == grid_min_pt_idx_map.end()) continue;
+
+                            const auto& pv = pcd->points_[vit->second];
+                            const double zv = clean_z_map.at(v);
+                            const double dist = std::hypot(pv.x() - pu.x(), pv.y() - pu.y());
+                            if (std::abs(zv - zu) <= roof_max_step_slope_ * dist + roof_step_tolerance_) {
+                                visited.insert(v);
+                                q.push(v);
+                            }
+                        }
+                    }
+                }
+
+                if (static_cast<int>(comp.size()) <= roof_max_cells_) {
+                    std::unordered_set<uint64_t> comp_set(comp.begin(), comp.end());
+                    std::unordered_set<uint64_t> seen_neighbors;
+                    std::vector<double> neighbor_zs;
+                    double comp_min_z = std::numeric_limits<double>::infinity();
+
+                    for (uint64_t u : comp) {
+                        comp_min_z = std::min(comp_min_z, clean_z_map.at(u));
+                        const int64_t ux = static_cast<int64_t>(u >> 32);
+                        const int64_t uy = static_cast<int64_t>(u & 0xFFFFFFFFULL);
+                        for (int dx = -3; dx <= 3; ++dx) {
+                            for (int dy = -3; dy <= 3; ++dy) {
+                                const int64_t nx = ux + dx;
+                                const int64_t ny = uy + dy;
+                                if (nx < 0 || ny < 0) continue;
+                                const uint64_t nv = (static_cast<uint64_t>(nx) << 32) | static_cast<uint64_t>(ny);
+                                if (comp_set.count(nv) > 0 || seen_neighbors.count(nv) > 0) continue;
+                                auto nit = clean_z_map.find(nv);
+                                if (nit != clean_z_map.end()) {
+                                    seen_neighbors.insert(nv);
+                                    neighbor_zs.push_back(nit->second);
+                                }
+                            }
+                        }
+                    }
+
+                    if (!neighbor_zs.empty()) {
+                        std::sort(neighbor_zs.begin(), neighbor_zs.end());
+                        const double pos = 0.25 * static_cast<double>(neighbor_zs.size() - 1);
+                        const size_t lo = static_cast<size_t>(std::floor(pos));
+                        const size_t hi = std::min(lo + 1, neighbor_zs.size() - 1);
+                        const double ref_bg = neighbor_zs[lo] + (pos - static_cast<double>(lo)) * (neighbor_zs[hi] - neighbor_zs[lo]);
+                        if (comp_min_z > ref_bg + roof_min_height_diff_) {
+                            for (uint64_t u : comp) {
+                                roof_cells.insert(u);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 对屋顶单元使用周围非屋顶单元进行 IDW 地面高程回填
+            if (!roof_cells.empty()) {
+                std::unordered_map<uint64_t, double> roof_est_z;
+                roof_est_z.reserve(roof_cells.size());
+
+                for (uint64_t key : roof_cells) {
+                    const int64_t cx = static_cast<int64_t>(key >> 32);
+                    const int64_t cy = static_cast<int64_t>(key & 0xFFFFFFFFULL);
+                    const auto& p0 = pcd->points_[grid_min_pt_idx_map.at(key)];
+
+                    double w_sum = 0.0;
+                    double wz_sum = 0.0;
+                    const int radii[2] = {4, 8};
+                    for (int r_idx = 0; r_idx < 2; ++r_idx) {
+                        const int rad = radii[r_idx];
+                        w_sum = 0.0;
+                        wz_sum = 0.0;
+                        for (int dx = -rad; dx <= rad; ++dx) {
+                            for (int dy = -rad; dy <= rad; ++dy) {
+                                const int64_t nx = cx + dx;
+                                const int64_t ny = cy + dy;
+                                if (nx < 0 || ny < 0) continue;
+                                const uint64_t nk = (static_cast<uint64_t>(nx) << 32) | static_cast<uint64_t>(ny);
+                                if (roof_cells.count(nk) > 0) continue;
+                                auto nit = grid_min_pt_idx_map.find(nk);
+                                if (nit != grid_min_pt_idx_map.end()) {
+                                    const auto& pn = pcd->points_[nit->second];
+                                    const double ddx = pn.x() - p0.x();
+                                    const double ddy = pn.y() - p0.y();
+                                    const double w = 1.0 / (ddx * ddx + ddy * ddy + 1.0);
+                                    w_sum += w;
+                                    wz_sum += w * clean_z_map.at(nk);
+                                }
+                            }
+                        }
+                        if (w_sum > 0.0) break;
+                    }
+
+                    if (w_sum > 0.0) {
+                        roof_est_z[key] = wz_sum / w_sum;
+                    }
+                }
+
+                for (const auto& kv : roof_est_z) {
+                    clean_z_map[kv.first] = kv.second;
+                }
+            }
+        }
+
+        auto sparse_ground_pcd = std::make_shared<open3d::geometry::PointCloud>();
+        sparse_ground_pcd->points_.reserve(grid_min_pt_idx_map.size());
+        if (has_colors) sparse_ground_pcd->colors_.reserve(grid_min_pt_idx_map.size());
+
+        for (const auto& pair : grid_min_pt_idx_map) {
+            const uint64_t key = pair.first;
+            if (roof_cells.count(key) > 0) continue;
+            const size_t idx = pair.second;
+            const auto& raw_pt = pcd->points_[idx];
+            sparse_ground_pcd->points_.emplace_back(raw_pt.x(), raw_pt.y(), clean_z_map.at(key));
             if (has_colors) sparse_ground_pcd->colors_.push_back(pcd->colors_[idx]);
         }
 
@@ -194,6 +350,7 @@ private:
             double max_neighbor_z{0.0};
             Eigen::Vector3d neighbors[9];
             int neighbor_count{0};
+            bool is_roof{false};
         };
 
         std::unordered_map<uint64_t, CellSlopeModel> cell_model_map;
@@ -207,8 +364,9 @@ private:
             CellSlopeModel model;
             model.own_pt = Eigen::Vector3d(own_raw_pt.x(), own_raw_pt.y(), clean_z_map[key]);
             model.max_neighbor_z = model.own_pt.z();
+            model.is_roof = (roof_cells.count(key) > 0);
 
-            if (enable_slope_interpolation_) {
+            if (enable_slope_interpolation_ && !model.is_roof) {
                 const int64_t gx = static_cast<int64_t>(key >> 32);
                 const int64_t gy = static_cast<int64_t>(key & 0xFFFFFFFFULL);
 
@@ -218,6 +376,7 @@ private:
                         const int64_t ny = gy + dy;
                         if (nx < 0 || ny < 0) continue;
                         const uint64_t nkey = (static_cast<uint64_t>(nx) << 32) | static_cast<uint64_t>(ny);
+                        if (roof_cells.count(nkey) > 0) continue;
                         auto nit = grid_min_pt_idx_map.find(nkey);
                         if (nit != grid_min_pt_idx_map.end()) {
                             const auto& n_raw_pt = pcd->points_[nit->second];
@@ -273,7 +432,7 @@ private:
             const double own_z = model.own_pt.z();
             double ref_ground_z = own_z;
 
-            if (enable_slope_interpolation_) {
+            if (enable_slope_interpolation_ && !model.is_roof) {
                 const double plane_raw = own_z
                     + model.grad.x() * (pt.x() - model.own_pt.x())
                     + model.grad.y() * (pt.y() - model.own_pt.y());
@@ -401,6 +560,11 @@ private:
     bool enable_outlier_suppression_;
     double outlier_z_threshold_;
     bool enable_slope_interpolation_;
+    bool enable_roof_suppression_;
+    double roof_max_step_slope_;
+    double roof_step_tolerance_;
+    int roof_max_cells_;
+    double roof_min_height_diff_;
     bool enable_ground_points_saving_;
     bool enable_non_ground_points_saving_;
     bool enable_sparse_ground_points_saving_;

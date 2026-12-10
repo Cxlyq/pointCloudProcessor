@@ -22,14 +22,12 @@ add_executable(sim_lidar_data_flow_node src/sim_lidar_data_flow_node.cpp)
 
 # 包含 Open3D 的目录并链接库
 target_include_directories(sim_lidar_data_flow_node PUBLIC ${Open3D_INCLUDE_DIRS})
-target_link_libraries(sim_lidar_data_flow_node ${Open3D_LIBRARIES})
-target_compile_features(sim_lidar_data_flow_node PUBLIC c_std_99 cxx_std_17)  # Require C99 and C++17
-
-ament_target_dependencies(
-  sim_lidar_data_flow_node
-  "rclcpp"
-  "pc_msgs"
+target_link_libraries(sim_lidar_data_flow_node
+  ${Open3D_LIBRARIES}
+  rclcpp::rclcpp
+  ${pc_msgs_TARGETS}
 )
+target_compile_features(sim_lidar_data_flow_node PUBLIC c_std_99 cxx_std_17)  # Require C99 and C++17
 
 # ── 添加可执行文件：sim_plane_data_flow_node ──────────────────
 add_executable(sim_plane_data_flow_node src/sim_plane_data_flow_node.cpp)
@@ -37,15 +35,11 @@ add_executable(sim_plane_data_flow_node src/sim_plane_data_flow_node.cpp)
 target_include_directories(sim_plane_data_flow_node PUBLIC ${Open3D_INCLUDE_DIRS})
 target_link_libraries(sim_plane_data_flow_node
         ${Open3D_LIBRARIES}
+        rclcpp::rclcpp
+        ${pc_msgs_TARGETS}
         #nlohmann_json::nlohmann_json
 )
 target_compile_features(sim_plane_data_flow_node PUBLIC c_std_99 cxx_std_17)
-
-ament_target_dependencies(
-  sim_plane_data_flow_node
-  "rclcpp"
-  "pc_msgs"
-)
 
 # ── 安装可执行文件 ──────────────────────────────────────────────
 install(TARGETS

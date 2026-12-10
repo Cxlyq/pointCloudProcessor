@@ -22,9 +22,15 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#if __has_include("message_filters/subscriber.hpp")
+#include "message_filters/subscriber.hpp"
+#include "message_filters/sync_policies/approximate_time.hpp"
+#include "message_filters/synchronizer.hpp"
+#else
 #include "message_filters/subscriber.h"
 #include "message_filters/sync_policies/approximate_time.h"
 #include "message_filters/synchronizer.h"
+#endif
 #include "open3d/Open3D.h"
 #include "../include/reconstruction/terrain_height_grid.hpp"
 #include "pc_msgs/msg/o3_d_mesh.hpp"
@@ -33,6 +39,7 @@
 #include "pc_msgs/msg/plane_state.hpp"
 #include "pc_msgs/srv/query_nearby_towers.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp/version.h"
 #include "rclcpp/executors/single_threaded_executor.hpp"
 
 using std::placeholders::_1;
@@ -110,6 +117,8 @@ public:
         this->declare_parameter<double>("sub_ground_clearance", 0.5);
         this->declare_parameter<bool>("enable_obb_ground_clamp", true);
         this->declare_parameter<double>("obb_ground_clearance", 0.1);
+        this->declare_parameter<bool>("use_upright_obb", true);
+        this->declare_parameter<double>("min_obb_xy_extent", 6.0);
         this->declare_parameter<int>("poisson_depth", 8);
         this->declare_parameter<double>("normal_radius", 20.0);
         this->declare_parameter<int>("normal_max_nn", 30);
@@ -157,6 +166,8 @@ public:
         sub_ground_clearance_     = this->get_parameter("sub_ground_clearance").as_double();
         enable_obb_ground_clamp_  = this->get_parameter("enable_obb_ground_clamp").as_bool();
         obb_ground_clearance_     = this->get_parameter("obb_ground_clearance").as_double();
+        use_upright_obb_          = this->get_parameter("use_upright_obb").as_bool();
+        min_obb_xy_extent_        = this->get_parameter("min_obb_xy_extent").as_double();
         poisson_depth_            = this->get_parameter("poisson_depth").as_int();
         normal_radius_     = this->get_parameter("normal_radius").as_double();
         normal_max_nn_     = this->get_parameter("normal_max_nn").as_int();
@@ -225,9 +236,15 @@ public:
         auto qos = rclcpp::QoS(rclcpp::KeepLast(5))
             .reliable()
             .durability_volatile();
+#if __has_include("message_filters/subscriber.hpp")
+        ground_sub_.subscribe(this, sub_g_topic, qos);
+        cluster_sub_.subscribe(this, sub_c_topic, qos);
+        plane_state_sub_.subscribe(this, sub_plane_state_topic_, qos);
+#else
         ground_sub_.subscribe(this, sub_g_topic, qos.get_rmw_qos_profile());
         cluster_sub_.subscribe(this, sub_c_topic, qos.get_rmw_qos_profile());
         plane_state_sub_.subscribe(this, sub_plane_state_topic_, qos.get_rmw_qos_profile());
+#endif
 
         sync_ = std::make_shared<message_filters::Synchronizer<SyncPolicy>>(
             SyncPolicy(10), ground_sub_, cluster_sub_, plane_state_sub_);
@@ -244,10 +261,17 @@ public:
         srv_cbg_ = this->create_callback_group(
             rclcpp::CallbackGroupType::MutuallyExclusive,
             false);  // false = 不自动加入主 Executor
+#if RCLCPP_VERSION_GTE(28, 0, 0)
+        tower_client_ = this->create_client<pc_msgs::srv::QueryNearbyTowers>(
+            tower_query_service_,
+            rclcpp::ServicesQoS(),
+            srv_cbg_);
+#else
         tower_client_ = this->create_client<pc_msgs::srv::QueryNearbyTowers>(
             tower_query_service_,
             rmw_qos_profile_services_default,
             srv_cbg_);
+#endif
         srv_executor_.add_callback_group(srv_cbg_, this->get_node_base_interface());
 
         // 7. 创建发布者
@@ -441,8 +465,17 @@ private:
 
                 auto cluster_pcd = cluster_pcd_full->SelectByIndex(indices);
                 try {
-                    auto obb      = cluster_pcd->GetOrientedBoundingBox();
-                    auto obb_mesh = open3d::geometry::TriangleMesh::CreateFromOrientedBoundingBox(obb);
+                    std::shared_ptr<open3d::geometry::TriangleMesh> obb_mesh;
+                    if (use_upright_obb_) {
+                        obb_mesh = reconstruction::create_upright_obb_mesh(
+                            *cluster_pcd, terrain_grid, min_obb_xy_extent_);
+                        if (!obb_mesh) {
+                            continue;
+                        }
+                    } else {
+                        auto obb = cluster_pcd->GetOrientedBoundingBox();
+                        obb_mesh = open3d::geometry::TriangleMesh::CreateFromOrientedBoundingBox(obb);
+                    }
 
                     // 对 OBB 顶点与三角面中心做地面高程防穿模抬升约束
                     if (enable_obb_ground_clamp_ && terrain_grid.valid()) {
@@ -669,6 +702,8 @@ private:
     double sub_ground_clearance_;
     bool   enable_obb_ground_clamp_;
     double obb_ground_clearance_;
+    bool   use_upright_obb_;
+    double min_obb_xy_extent_;
     int    poisson_depth_;
     double normal_radius_;
     int    normal_max_nn_;
