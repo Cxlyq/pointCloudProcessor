@@ -9,7 +9,7 @@ flow_alignment_node:
 
     # ---- 滑动窗口 / 配准（与 flow_test 固化值一致）----
     window_size: 4
-    icp_voxel_downsample: 3.0
+    icp_voxel_downsample: 8.0
     alpha: 0.7
     icp_max_iter_per_level: 40
     icp_normal_angle_deg: 60.0

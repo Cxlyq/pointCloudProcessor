@@ -58,7 +58,7 @@ reconstruction_g_poisson_ng_obb_node:
     normal_radius: 20.0
     normal_max_nn: 15
     # 保存白模功能
-    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/04/"
+    data_saved_dir: ""
     enable_terrain_mesh_saving: false
     enable_architecture_mesh_saving: false
     enable_combined_mesh_saving: false
@@ -84,10 +84,10 @@ reconstruction_g_poisson_ng_obb_pt_node:
     normal_radius: 20.0
     normal_max_nn: 15
     # 白模保存功能
-    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/04/"
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/City/02/"
     enable_terrain_mesh_saving: false
-    enable_architecture_mesh_saving: true
-    enable_combined_mesh_saving: true
+    enable_architecture_mesh_saving: false
+    enable_combined_mesh_saving: false
     # 载机状态 topic（来自 sim_plane_data_flow_node）
     # 与 io_handlers/config/io_config.yaml 中 plane_state_topic 保持一致
     sub_plane_state_topic: "/io/plane/state"
@@ -122,6 +122,67 @@ reconstruction_g_poisson_ng_obb_pt_node:
     #   [ 1,  0,  0,
     #     0,  0, -1,
     #     0,  1,  0]
+    tower_model_rotation_deg:
+      - 1.0
+      - 0.0
+      - 0.0
+      - 0.0
+      - 0.0
+      - -1.0
+      - 0.0
+      - 1.0
+      - 0.0
+
+reconstruction_g_poisson_ng_geo_pt_node:
+  ros__parameters:
+    # 点云订阅 topic（不再订阅 clustering 聚类结果）
+    sub_ground_topic: "/gs/ground_pointcloud"
+    sub_non_ground_topic: "/gs/non_ground_pointcloud"
+    # 白模发布 topic
+    pub_mesh_topic: "/reconstruction/white_mesh"
+    # 泊松重建（地面）参数
+    poisson_depth: 6
+    density_quantile: 0.06
+    normal_radius: 20.0
+    normal_max_nn: 15
+    # 离线 GeoJSON 建筑先验参数（buildings_geojson_path 留空时自动读取 dataset_dir/overture_buildings.geojson）
+    dataset_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/City/01/dense"
+    buildings_geojson_path: ""
+    # 建筑白模几何形态："footprint"（精确轮廓拉伸）或 "obb"（最小旋转矩形包围盒）
+    building_mesh_mode: "footprint"
+    building_query_radius_m: 4600.0
+    building_ground_search_radius: 30.0
+    min_building_area_m2: 10.0
+    floor_height_m: 3.0
+    default_building_height: 12.0
+    min_building_height: 3.0
+    max_building_height: 150.0
+    # 是否借助 /gs/non_ground_pointcloud 为 GeoJSON 中缺失高度的建筑估算楼高
+    use_nonground_height_estimation: true
+    nonground_height_margin_m: 3.0
+    nonground_height_min_pts: 3
+    # 点云命中过滤器：开启后过滤掉未被非地面点云实际打到的先验建筑，大幅减少建筑数量（约减少 80%）并加速重建与配准
+    enable_pointcloud_hit_filter: true
+    pointcloud_hit_margin_m: 3.0
+    pointcloud_hit_min_pts: 5
+    pointcloud_hit_min_height_above_ground: 2.0
+    building_color: [0.9, 0.9, 0.9]
+    # 白模保存功能
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/City/01/dense/"
+    enable_terrain_mesh_saving: false
+    enable_architecture_mesh_saving: false
+    enable_combined_mesh_saving: false
+    # 载机状态 topic（来自 sim_plane_data_flow_node）
+    sub_plane_state_topic: "/io/plane/state"
+    # 高压塔查询 Service 名称（来自 io_handlers）
+    tower_query_service: "/io/query_nearby_towers"
+    tower_query_radius_km: 5.0
+    sync_slop_sec: 0.05
+    use_estimated_powertower_z: true
+    tower_ground_search_radius: 25.0
+    tower_model_path: "/home/asahichinn/Documents/codes/pointCloudProcessor/assets/power-transmission-tower/powerTransmissionTower_optimized9.ply"
+    tower_model_scale: 1.0
+    tower_model_color: [0.8, 0.5, 0.1]
     tower_model_rotation_deg:
       - 1.0
       - 0.0
