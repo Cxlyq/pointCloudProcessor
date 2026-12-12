@@ -15,6 +15,52 @@
 using namespace std::chrono_literals;
 namespace fs = std::filesystem;
 
+// 自然数字排序比较器：遇到连续数字段按数值大小比较，其余字符按字典序比较。
+// 避免 "10851" 排在 "2670" 之前、"frame_10" 排在 "frame_2" 之前的字典序错乱。
+static bool natural_less(const std::string& a, const std::string& b) {
+    auto is_digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+    size_t i = 0;
+    size_t j = 0;
+    const size_t na = a.size();
+    const size_t nb = b.size();
+
+    while (i < na && j < nb) {
+        if (is_digit(a[i]) && is_digit(b[j])) {
+            const size_t a_start = i;
+            const size_t b_start = j;
+            while (i < na && is_digit(a[i])) ++i;
+            while (j < nb && is_digit(b[j])) ++j;
+
+            // 跳过前导零后再比较数值大小（先比有效位数，再逐位比较），避免整数溢出
+            size_t a_nz = a_start;
+            while (a_nz < i && a[a_nz] == '0') ++a_nz;
+            size_t b_nz = b_start;
+            while (b_nz < j && b[b_nz] == '0') ++b_nz;
+
+            const size_t a_len = i - a_nz;
+            const size_t b_len = j - b_nz;
+            if (a_len != b_len) return a_len < b_len;
+
+            for (size_t k = 0; k < a_len; ++k) {
+                if (a[a_nz + k] != b[b_nz + k]) {
+                    return a[a_nz + k] < b[b_nz + k];
+                }
+            }
+        } else {
+            if (a[i] != b[j]) {
+                return static_cast<unsigned char>(a[i]) < static_cast<unsigned char>(b[j]);
+            }
+            ++i;
+            ++j;
+        }
+    }
+
+    if (i != na || j != nb) {
+        return i == na;
+    }
+    return a < b;
+}
+
 // 定义用于缓存数据的结构体
 struct FrameData {
     std::string file_name;
@@ -51,8 +97,8 @@ public:
             }
         }
 
-        // 保证按字母顺序排序，确保时序正确
-        std::sort(ply_files_.begin(), ply_files_.end());
+        // 按自然数字顺序排序，确保时序正确
+        std::sort(ply_files_.begin(), ply_files_.end(), natural_less);
 
         if (ply_files_.empty()) {
             RCLCPP_ERROR(this->get_logger(), "[!] Cannot find any .ply file in %s", dataset_dir_.c_str());
