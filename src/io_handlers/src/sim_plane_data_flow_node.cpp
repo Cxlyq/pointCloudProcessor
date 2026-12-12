@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -51,9 +52,11 @@ struct FrameData {
 
 // 高压塔记录
 struct TowerRecord {
-    double latitude{0.0};
-    double longitude{0.0};
-    double altitude{0.0};
+    double  latitude{0.0};
+    double  longitude{0.0};
+    double  altitude{0.0};
+    int32_t line_id{0};
+    int32_t point_index{0};
 };
 
 // ─────────────────────────────────────────────────────────────
@@ -277,24 +280,35 @@ private:
             return false;
         }
 
-        // 遍历每条高压线 HVL_n，展平所有高压塔记录
+        // 遍历每条高压线 HVL_n，展平所有高压塔记录并保留线路编号与塔序号
+        int32_t next_line_id = 1;
         for (auto& [line_name, towers_arr] : j.items()) {
             if (!towers_arr.is_array()) {
                 RCLCPP_WARN(this->get_logger(), "[?] Unexpected format for '%s', skipping.", line_name.c_str());
                 continue;
             }
+            const int32_t current_line_id = next_line_id++;
+            int32_t fallback_index = 1;
+            size_t line_tower_count = 0;
             for (const auto& tower_json : towers_arr) {
                 try {
                     TowerRecord rec;
-                    rec.latitude  = tower_json.at("Latitude").get<double>();
-                    rec.longitude = tower_json.at("Longitude").get<double>();
-                    rec.altitude  = tower_json.at("Altitude").get<double>();
+                    rec.latitude    = tower_json.at("Latitude").get<double>();
+                    rec.longitude   = tower_json.at("Longitude").get<double>();
+                    rec.altitude    = tower_json.at("Altitude").get<double>();
+                    rec.line_id     = current_line_id;
+                    rec.point_index = tower_json.value("point_index", fallback_index);
+                    ++fallback_index;
+                    ++line_tower_count;
                     all_towers_.push_back(rec);
                 } catch (const json::exception& e) {
                     RCLCPP_WARN(this->get_logger(), "[?] Skipping malformed tower in '%s': %s",
                                 line_name.c_str(), e.what());
                 }
             }
+            RCLCPP_INFO(this->get_logger(),
+                        "[*] Loaded power line '%s' -> line_id=%d (%zu towers).",
+                        line_name.c_str(), current_line_id, line_tower_count);
         }
 
         return !all_towers_.empty();
@@ -360,6 +374,8 @@ private:
         response->latitudes.clear();
         response->longitudes.clear();
         response->altitudes.clear();
+        response->line_ids.clear();
+        response->point_indices.clear();
 
         if (all_towers_.empty()) {
             response->success = false;
@@ -375,6 +391,8 @@ private:
                 response->latitudes.push_back(tower.latitude);
                 response->longitudes.push_back(tower.longitude);
                 response->altitudes.push_back(tower.altitude);
+                response->line_ids.push_back(tower.line_id);
+                response->point_indices.push_back(tower.point_index);
                 ++found_count;
             }
         }

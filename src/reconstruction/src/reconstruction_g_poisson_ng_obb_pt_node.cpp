@@ -32,6 +32,7 @@
 #include "message_filters/synchronizer.h"
 #endif
 #include "open3d/Open3D.h"
+#include "../include/reconstruction/power_line_builder.hpp"
 #include "../include/reconstruction/terrain_height_grid.hpp"
 #include "pc_msgs/msg/o3_d_mesh.hpp"
 #include "pc_msgs/msg/o3_d_point_cloud.hpp"
@@ -155,6 +156,19 @@ public:
         this->declare_parameter<std::vector<double>>(
             "tower_model_color",
             std::vector<double>{0.8, 0.5, 0.1});
+        // 高压线连接与模拟参数
+        this->declare_parameter<bool>("enable_powerline_mesh", true);
+        this->declare_parameter<bool>("align_tower_yaw_to_line", true);
+        this->declare_parameter<std::string>("powerline_mode", "multi");
+        this->declare_parameter<bool>("powerline_include_ground_wire", true);
+        this->declare_parameter<double>("powerline_radius", 0.6);
+        this->declare_parameter<int>("powerline_segments", 14);
+        this->declare_parameter<int>("powerline_radial_sides", 4);
+        this->declare_parameter<double>("powerline_sag_ratio", 0.04);
+        this->declare_parameter<double>("powerline_max_sag_m", 20.0);
+        this->declare_parameter<std::vector<double>>(
+            "powerline_color",
+            std::vector<double>{0.9, 0.2, 0.1});
 
         // 读取参数
         auto sub_g_topic  = this->get_parameter("sub_ground_topic").as_string();
@@ -189,6 +203,38 @@ public:
 
         auto rot_flat = this->get_parameter("tower_model_rotation_deg").as_double_array();
         auto color_v  = this->get_parameter("tower_model_color").as_double_array();
+
+        powerline_cfg_.enabled             = this->get_parameter("enable_powerline_mesh").as_bool();
+        powerline_cfg_.align_tower_yaw     = this->get_parameter("align_tower_yaw_to_line").as_bool();
+        powerline_mode_str_                = this->get_parameter("powerline_mode").as_string();
+        powerline_cfg_.include_ground_wire = this->get_parameter("powerline_include_ground_wire").as_bool();
+        powerline_cfg_.wire_radius         = this->get_parameter("powerline_radius").as_double();
+        powerline_cfg_.segments            = this->get_parameter("powerline_segments").as_int();
+        powerline_cfg_.radial_sides        = this->get_parameter("powerline_radial_sides").as_int();
+        powerline_cfg_.sag_ratio           = this->get_parameter("powerline_sag_ratio").as_double();
+        powerline_cfg_.max_sag_m           = this->get_parameter("powerline_max_sag_m").as_double();
+        auto wire_color_v                  = this->get_parameter("powerline_color").as_double_array();
+
+        bool mode_ok = true;
+        powerline_cfg_.mode = reconstruction::parse_powerline_mode(powerline_mode_str_, &mode_ok);
+        if (!mode_ok) {
+            RCLCPP_WARN(this->get_logger(),
+                "[?] Unknown powerline_mode='%s'; falling back to 'multi'.",
+                powerline_mode_str_.c_str());
+            powerline_mode_str_ = "multi";
+        } else {
+            powerline_mode_str_ =
+                (powerline_cfg_.mode == reconstruction::PowerLineMode::Single) ? "single" : "multi";
+        }
+
+        if (wire_color_v.size() == 3) {
+            powerline_cfg_.wire_color =
+                Eigen::Vector3d(wire_color_v[0], wire_color_v[1], wire_color_v[2]);
+        } else {
+            RCLCPP_WARN(this->get_logger(),
+                "[?] powerline_color should have 3 elements; using default [0.9, 0.2, 0.1].");
+            powerline_cfg_.wire_color = Eigen::Vector3d(0.9, 0.2, 0.1);
+        }
 
         // 2. 解析旋转矩阵（角度制 → 弧度 → Eigen::Matrix3d）
         // 约定：参数为行优先的 3x3 矩阵，每个元素单位为"度"（角度制欧拉/分量）
@@ -284,13 +330,19 @@ public:
             "    Plane state  : %s\n"
             "    Tower service: %s (radius=%.1f km)\n"
             "    Sync slop    : %.3f s\n"
-            "    Sub-ground filter: %s (clearance=%.2f m), OBB clamp: %s (clearance=%.2f m)",
+            "    Sub-ground filter: %s (clearance=%.2f m), OBB clamp: %s (clearance=%.2f m)\n"
+            "    Powerline    : %s (mode=%s, auto_yaw=%s, radius=%.2f m, sag=%.3f)",
             sub_g_topic.c_str(), sub_c_topic.c_str(),
             sub_plane_state_topic_.c_str(),
             tower_query_service_.c_str(), tower_query_radius_km_,
             sync_slop_sec_,
             enable_sub_ground_filter_ ? "true" : "false", sub_ground_clearance_,
-            enable_obb_ground_clamp_ ? "true" : "false", obb_ground_clearance_);
+            enable_obb_ground_clamp_ ? "true" : "false", obb_ground_clearance_,
+            powerline_cfg_.enabled ? "enabled" : "disabled",
+            powerline_mode_str_.c_str(),
+            powerline_cfg_.align_tower_yaw ? "true" : "false",
+            powerline_cfg_.wire_radius,
+            powerline_cfg_.sag_ratio);
     }
 
 private:
@@ -349,12 +401,21 @@ private:
             tower_mesh_->PaintUniformColor(tower_color_);
             tower_mesh_->ComputeVertexNormals();
 
+            // 提取塔顶与横担挂点轮廓，供高压线连接与塔身朝向对齐使用
+            tower_anchors_ = reconstruction::extract_tower_anchors(*tower_mesh_);
+
             tower_model_loaded_ = true;
             RCLCPP_INFO(this->get_logger(),
-                "[*] Tower model loaded: %s (%zu vertices, %zu triangles)",
+                "[*] Tower model loaded: %s (%zu vertices, %zu triangles) | "
+                "Anchors: arm_axis=%s, apex=(%.2f, %.2f, %.2f), cross_arms=%zu",
                 tower_model_path_.c_str(),
                 tower_mesh_->vertices_.size(),
-                tower_mesh_->triangles_.size());
+                tower_mesh_->triangles_.size(),
+                tower_anchors_.arm_axis == 1 ? "Y" : "X",
+                tower_anchors_.apex.x(),
+                tower_anchors_.apex.y(),
+                tower_anchors_.apex.z(),
+                tower_anchors_.cross_arms.size());
         } catch (const std::exception& e) {
             RCLCPP_ERROR(this->get_logger(),
                 "[!] Exception while loading tower model: %s", e.what());
@@ -660,8 +721,20 @@ private:
         }
 
         const size_t n_towers = response->latitudes.size();
-        size_t inserted_count = 0;
+        const bool has_topology =
+            (response->line_ids.size() == n_towers &&
+             response->point_indices.size() == n_towers);
+        if (!has_topology && !warned_missing_topology_ &&
+            (powerline_cfg_.enabled || powerline_cfg_.align_tower_yaw)) {
+            RCLCPP_WARN(this->get_logger(),
+                "[?] QueryNearbyTowers response missing line_ids/point_indices; "
+                "skipping powerline connection & auto yaw alignment.");
+            warned_missing_topology_ = true;
+        }
 
+        // 第一步：将所有查询到的塔转到本帧 ENU，并判定哪些塔有地面依托
+        std::vector<reconstruction::TowerPlacement> placements;
+        placements.reserve(n_towers);
         for (size_t i = 0; i < n_towers; ++i) {
             // GPS → ENU（以本帧载机位置为原点）
             // ENU 坐标系：East=X, North=Y, Up=Z
@@ -669,30 +742,70 @@ private:
                 plane_state->latitude,  plane_state->longitude,  plane_state->altitude,
                 response->latitudes[i], response->longitudes[i], response->altitudes[i]);
 
-            Eigen::Vector3d target_pos = enu;
+            reconstruction::TowerPlacement placement;
+            placement.line_id = has_topology ? response->line_ids[i] : 0;
+            placement.point_index = has_topology
+                ? response->point_indices[i]
+                : static_cast<int32_t>(i + 1);
+            placement.pos = enu;
+            placement.has_valid_z = true;
+
             if (use_estimated_powertower_z_) {
                 // 当前 srv 提供的高度信息无效，从地面模型获取高压塔所在位置的地面高度
                 auto ground_z = get_ground_height_at(
                     enu.x(), enu.y(), terrain_grid, ground_pcd, tower_ground_search_radius_);
-                if (!ground_z.has_value()) {
-                    // 无地面依托（如位于无人机视角后方或激光雷达地面扫描范围外），跳过不显示
-                    continue;
+                if (ground_z.has_value()) {
+                    placement.pos.z() = *ground_z;
+                } else {
+                    // 无地面依托（如位于无人机视角后方或激光雷达地面扫描范围外），不予插入显示
+                    placement.has_valid_z = false;
                 }
-                target_pos.z() = *ground_z;
+            }
+            placements.push_back(placement);
+        }
+
+        // 第二步：计算同线路高压塔的水平航向，使横担垂直于线路走向
+        if (powerline_cfg_.align_tower_yaw && tower_anchors_.valid && has_topology) {
+            reconstruction::compute_tower_yaws(placements, tower_anchors_.arm_axis);
+        }
+
+        // 第三步：仅插入具备有效地面高程的高压塔白模
+        size_t inserted_count = 0;
+        for (const auto& p : placements) {
+            if (!p.has_valid_z) {
+                continue;
             }
 
-            // 复制模板网格并平移到目标位置
             auto tower_instance = std::make_shared<open3d::geometry::TriangleMesh>(*tower_mesh_);
-            tower_instance->Translate(target_pos);
+            if (powerline_cfg_.align_tower_yaw && std::abs(p.yaw_rad) > 1e-9) {
+                const Eigen::Matrix3d R_yaw =
+                    Eigen::AngleAxisd(p.yaw_rad, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+                tower_instance->Rotate(R_yaw, Eigen::Vector3d::Zero());
+            }
+            tower_instance->Translate(p.pos);
 
             *combined_mesh += *tower_instance;
             ++inserted_count;
         }
 
+        // 第四步：连接同一线路内相邻（point_index 连续）且均已落地的塔
+        size_t span_count = 0;
+        size_t wire_count = 0;
+        if (powerline_cfg_.enabled && has_topology && inserted_count >= 2) {
+            auto wires_mesh = reconstruction::build_power_lines_mesh(
+                placements, tower_anchors_, powerline_cfg_, &span_count, &wire_count);
+            if (wires_mesh && !wires_mesh->vertices_.empty()) {
+                *combined_mesh += *wires_mesh;
+            }
+        }
+
         if (inserted_count > 0) {
             RCLCPP_INFO(this->get_logger(),
-                "[*] Inserting %zu power tower model(s) into the scene (queried %zu).",
-                inserted_count, n_towers);
+                "[*] Inserted %zu tower(s) (queried %zu), connected %zu span(s) / %zu wire(s) "
+                "[mode=%s, auto_yaw=%s].",
+                inserted_count, n_towers, span_count, wire_count,
+                powerline_mode_str_.c_str(),
+                powerline_cfg_.align_tower_yaw ? "true" : "false");
         }
     }
 
@@ -729,6 +842,10 @@ private:
     // ── 高压塔模型（预加载，旋转 + 缩放已处理，中心已归零）────────────────
     std::shared_ptr<open3d::geometry::TriangleMesh> tower_mesh_{nullptr};
     bool tower_model_loaded_{false};
+    reconstruction::TowerAnchorProfile tower_anchors_;
+    reconstruction::PowerLineConfig powerline_cfg_;
+    std::string powerline_mode_str_{"multi"};
+    bool warned_missing_topology_{false};
 
     // ── ROS 2 对象 ────────────────────────────────────────────────────────
     message_filters::Subscriber<pc_msgs::msg::O3DPointCloud>       ground_sub_;

@@ -84,10 +84,10 @@ reconstruction_g_poisson_ng_obb_pt_node:
     normal_radius: 20.0
     normal_max_nn: 15
     # 白模保存功能
-    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/02/"
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/04/"
     enable_terrain_mesh_saving: false
     enable_architecture_mesh_saving: false
-    enable_combined_mesh_saving: false
+    enable_combined_mesh_saving: true
     # 载机状态 topic（来自 sim_plane_data_flow_node）
     # 与 io_handlers/config/io_config.yaml 中 plane_state_topic 保持一致
     sub_plane_state_topic: "/io/plane/state"
@@ -132,6 +132,27 @@ reconstruction_g_poisson_ng_obb_pt_node:
       - 0.0
       - 1.0
       - 0.0
+    # ── 高压线连接与模拟参数 ──────────────────────────────────────────────
+    # 是否在同线路相邻高压塔之间生成高压线网格
+    enable_powerline_mesh: true
+    # 是否根据相邻塔方向自动旋转高压塔偏航角，使横担垂直于线路方向
+    align_tower_yaw_to_line: true
+    # 高压线连接模式："single"（仅塔顶单根示意线）或 "multi"（各层横担双侧导线 + 可选塔顶地线）
+    powerline_mode: "multi"
+    # "multi" 模式下是否包含塔顶避雷地线
+    powerline_include_ground_wire: true
+    # 线缆管状网格半径（米，建议 0.4~1.2 以保证白模视觉清晰度）
+    powerline_radius: 0.6
+    # 每跨弧垂分段数（越大越平滑）
+    powerline_segments: 14
+    # 线缆截面多边形边数（3 或 4 最省面）
+    powerline_radial_sides: 4
+    # 抛物线弧垂系数（最大下垂量 = sag_ratio * 水平跨距；0.0 表示直线）
+    powerline_sag_ratio: 0.04
+    # 最大弧垂上限（米），避免长跨距过度下垂触地
+    powerline_max_sag_m: 20.0
+    # 高压线颜色 RGB（0.0~1.0）
+    powerline_color: [0.9, 0.2, 0.1]
 
 reconstruction_g_poisson_ng_geo_pt_node:
   ros__parameters:
