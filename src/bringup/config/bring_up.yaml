@@ -74,7 +74,7 @@ bringup_node:
     reconstruction_priority: 3
     reconstruction_show_output: true
     reconstruction_log_level: ""
-    reconstruction_launch: "r_g_poisson_ng_geo_pt.launch.py"
+    reconstruction_launch: "r_g_poisson_ng_obb_pt.launch.py"
     
 
     # 4. 点云聚类节点 (消费 /ground_segmentation/nonground_points, 生产 /clustering/clustered_points)

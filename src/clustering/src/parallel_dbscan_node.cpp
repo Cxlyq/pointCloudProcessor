@@ -1,7 +1,9 @@
 #include <chrono>
 #include <cstddef>
+#include <filesystem>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <vector>
 #include <cmath>
 #include <algorithm>
@@ -39,6 +41,10 @@ public:
         this->declare_parameter<double>("max_horizontal_to_height_ratio", 0.0);
         this->declare_parameter<bool>("enable_range_balancing", true);
 
+        this->declare_parameter<std::string>("data_saved_dir", "");
+        this->declare_parameter<bool>("enable_colored_pc_saving", false);
+        this->declare_parameter<bool>("save_noise_points", false);
+
         auto sub_topic = this->get_parameter("subscribe_topic").as_string();
         auto pub_topic = this->get_parameter("publish_topic").as_string();
 
@@ -58,6 +64,15 @@ public:
         max_horizontal_to_height_ratio_ = this->get_parameter("max_horizontal_to_height_ratio").as_double();
         enable_range_balancing_ = this->get_parameter("enable_range_balancing").as_bool();
 
+        data_saved_dir_ = this->get_parameter("data_saved_dir").as_string();
+        enable_colored_pc_saving_ = this->get_parameter("enable_colored_pc_saving").as_bool();
+        save_noise_points_ = this->get_parameter("save_noise_points").as_bool();
+
+        if (enable_colored_pc_saving_) {
+            std::filesystem::path save_dir;
+            ensure_save_directory(data_saved_dir_, save_dir);
+        }
+
         // 2. 创建订阅者与发布者
         auto qos = rclcpp::QoS(rclcpp::KeepLast(5))
             .reliable()
@@ -68,8 +83,12 @@ public:
 
         publisher_ = this->create_publisher<pc_msgs::msg::ClusteredPointCloud>(pub_topic, 10);
 
-        RCLCPP_INFO(this->get_logger(), "[*] Clustering node brought up. Max points cap: %d, Max extent: %.1fm",
-                    cluster_max_samples_, max_cluster_extent_);
+        RCLCPP_INFO(this->get_logger(),
+                    "[*] Clustering node brought up. Max points cap: %d, Max extent: %.1fm, Colored saving: %s (dir: '%s', save_noise: %s)",
+                    cluster_max_samples_, max_cluster_extent_,
+                    enable_colored_pc_saving_ ? "true" : "false",
+                    data_saved_dir_.c_str(),
+                    save_noise_points_ ? "true" : "false");
     }
 
 private:
@@ -234,6 +253,170 @@ private:
         RCLCPP_INFO(this->get_logger(),
             "[STAGE-DONE] clustering: Frame %zu processed | Input: %zu, Clusters: %d | Time: %.2f ms",
             c_frame_seq, (num_points > 0 && labels.size() == num_points) ? num_points : 0, valid_cluster_count, elapsed_ms);
+
+        // 6. 可选：为聚类簇点云着色并落盘 (.ply)
+        save_colored_pointcloud(msg, labels, max_label, valid_cluster_count, num_points);
+    }
+
+    /** Convert HSV (h in [0, 1), s/v in [0, 1]) to normalized RGB in [0, 1]. */
+    static Eigen::Vector3d hsv_to_rgb(double h, double s, double v) {
+        const double h_wrapped = h - std::floor(h);
+        const double h6 = h_wrapped * 6.0;
+        const int sector = static_cast<int>(std::floor(h6)) % 6;
+        const double f = h6 - std::floor(h6);
+        const double p = v * (1.0 - s);
+        const double q = v * (1.0 - f * s);
+        const double t = v * (1.0 - (1.0 - f) * s);
+
+        switch (sector) {
+            case 0: return Eigen::Vector3d(v, t, p);
+            case 1: return Eigen::Vector3d(q, v, p);
+            case 2: return Eigen::Vector3d(p, v, t);
+            case 3: return Eigen::Vector3d(p, q, v);
+            case 4: return Eigen::Vector3d(t, p, v);
+            default: return Eigen::Vector3d(v, p, q);
+        }
+    }
+
+    /** Generate maximally distinct vivid colors across consecutive cluster ranks. */
+    static Eigen::Vector3d generate_cluster_color(size_t cluster_rank) {
+        constexpr double kGoldenRatioConjugate = 0.6180339887498949;
+        constexpr double kSaturations[3] = {0.85, 0.65, 0.95};
+        constexpr double kValues[3] = {0.95, 0.78, 0.88};
+
+        const double hue = std::fmod(0.08 + static_cast<double>(cluster_rank) * kGoldenRatioConjugate, 1.0);
+        const double sat = kSaturations[(cluster_rank / 6) % 3];
+        const double val = kValues[(cluster_rank / 18) % 3];
+        return hsv_to_rgb(hue, sat, val);
+    }
+
+    /** Validate data_saved_dir and create missing directories safely without throwing. */
+    bool ensure_save_directory(const std::string& dir_str, std::filesystem::path& out_dir_path) const {
+        if (dir_str.empty()) {
+            RCLCPP_WARN(this->get_logger(), "[?] Colored point cloud saving is enabled, but data_saved_dir is empty.");
+            return false;
+        }
+
+        // 归一化路径并去除多余末尾斜杠，避免旧版 libstdc++ 下 create_directories 对末尾 '/' 报错
+        std::string normalized = std::filesystem::path(dir_str).lexically_normal().string();
+        while (normalized.size() > 1 && (normalized.back() == '/' || normalized.back() == '\\')) {
+            normalized.pop_back();
+        }
+        if (normalized.empty()) {
+            RCLCPP_WARN(this->get_logger(), "[?] Invalid data_saved_dir: '%s'", dir_str.c_str());
+            return false;
+        }
+
+        std::filesystem::path dir_path(normalized);
+        std::error_code ec;
+        const bool exists = std::filesystem::exists(dir_path, ec);
+        if (ec) {
+            RCLCPP_ERROR(this->get_logger(), "[!] Failed to check saving directory '%s': %s",
+                         dir_path.string().c_str(), ec.message().c_str());
+            return false;
+        }
+
+        if (exists) {
+            const bool is_dir = std::filesystem::is_directory(dir_path, ec);
+            if (ec || !is_dir) {
+                RCLCPP_ERROR(this->get_logger(), "[!] Saving path '%s' exists but is not a directory%s%s",
+                             dir_path.string().c_str(), ec ? ": " : "", ec ? ec.message().c_str() : "");
+                return false;
+            }
+            out_dir_path = dir_path;
+            return true;
+        }
+
+        const bool created = std::filesystem::create_directories(dir_path, ec);
+        if (ec) {
+            RCLCPP_ERROR(this->get_logger(), "[!] Failed to create colored point cloud saving directory '%s': %s",
+                         dir_path.string().c_str(), ec.message().c_str());
+            return false;
+        }
+        if (created) {
+            RCLCPP_INFO(this->get_logger(), "[+] Created colored point cloud saving directory: %s",
+                        dir_path.string().c_str());
+        }
+        out_dir_path = dir_path;
+        return true;
+    }
+
+    /** Color clustered points by label (original Cartesian coordinates) and save to a PLY file. */
+    void save_colored_pointcloud(const pc_msgs::msg::O3DPointCloud::SharedPtr& msg,
+                                 const std::vector<int>& labels,
+                                 int max_label,
+                                 int valid_cluster_count,
+                                 size_t num_points) const {
+        if (!enable_colored_pc_saving_ || num_points == 0 || labels.size() != num_points) {
+            return;
+        }
+
+        std::filesystem::path save_dir;
+        if (!ensure_save_directory(data_saved_dir_, save_dir)) {
+            return;
+        }
+
+        // 仅对经过过滤后仍然存活的有效标签分配连续排名，避免色相冲突或越界
+        std::vector<Eigen::Vector3d> label_colors;
+        if (max_label >= 0) {
+            const size_t num_label_slots = static_cast<size_t>(max_label) + 1;
+            std::vector<bool> label_present(num_label_slots, false);
+            for (int l : labels) {
+                if (l >= 0 && static_cast<size_t>(l) < num_label_slots) {
+                    label_present[static_cast<size_t>(l)] = true;
+                }
+            }
+
+            label_colors.resize(num_label_slots);
+            size_t rank = 0;
+            for (size_t l = 0; l < num_label_slots; ++l) {
+                if (label_present[l]) {
+                    label_colors[l] = generate_cluster_color(rank++);
+                }
+            }
+        }
+
+        auto colored_pcd = std::make_shared<open3d::geometry::PointCloud>();
+        colored_pcd->points_.reserve(num_points);
+        colored_pcd->colors_.reserve(num_points);
+
+        const Eigen::Vector3d kNoiseColor(0.5, 0.5, 0.5);
+        for (size_t i = 0; i < num_points; ++i) {
+            // 使用原始笛卡尔坐标而非极坐标/加权特征坐标
+            const double x = static_cast<double>(msg->points[i * 3 + 0]);
+            const double y = static_cast<double>(msg->points[i * 3 + 1]);
+            const double z = static_cast<double>(msg->points[i * 3 + 2]);
+
+            const int label = labels[i];
+            if (label >= 0 && static_cast<size_t>(label) < label_colors.size()) {
+                colored_pcd->points_.emplace_back(x, y, z);
+                colored_pcd->colors_.push_back(label_colors[static_cast<size_t>(label)]);
+            } else if (save_noise_points_) {
+                colored_pcd->points_.emplace_back(x, y, z);
+                colored_pcd->colors_.push_back(kNoiseColor);
+            }
+        }
+
+        if (colored_pcd->points_.empty()) {
+            RCLCPP_WARN(this->get_logger(),
+                        "[?] Colored point cloud has no points to save (Clusters: %d, save_noise: %s).",
+                        valid_cluster_count, save_noise_points_ ? "true" : "false");
+            return;
+        }
+
+        const std::string timestamp = std::to_string(msg->header.stamp.sec) + "_" +
+                                      std::to_string(msg->header.stamp.nanosec);
+        const std::filesystem::path file_path = save_dir / ("colored_clustered_pcd_" + timestamp + ".ply");
+
+        if (open3d::io::WritePointCloud(file_path.string(), *colored_pcd)) {
+            RCLCPP_INFO(this->get_logger(),
+                        "  [save] Saved colored clustered point cloud (%zu points, %d clusters) to %s",
+                        colored_pcd->points_.size(), valid_cluster_count, file_path.string().c_str());
+        } else {
+            RCLCPP_ERROR(this->get_logger(),
+                         "[!] Failed to write colored clustered point cloud to %s",
+                         file_path.string().c_str());
+        }
     }
 
     bool use_polar_features_;
@@ -251,6 +434,9 @@ private:
     double min_cluster_height_;
     double max_horizontal_to_height_ratio_;
     bool enable_range_balancing_;
+    std::string data_saved_dir_;
+    bool enable_colored_pc_saving_;
+    bool save_noise_points_;
 
     rclcpp::Subscription<pc_msgs::msg::O3DPointCloud>::SharedPtr subscription_;
     rclcpp::Publisher<pc_msgs::msg::ClusteredPointCloud>::SharedPtr publisher_;

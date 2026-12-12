@@ -826,7 +826,7 @@ public:
         auto qos = rclcpp::QoS(rclcpp::KeepLast(5))
             .reliable()
             .durability_volatile();
-#if __has_include("message_filters/subscriber.hpp")
+#if RCLCPP_VERSION_GTE(28, 0, 0)
         ground_sub_.subscribe(this, sub_g_topic, qos);
         plane_state_sub_.subscribe(this, sub_plane_state_topic_, qos);
         if (need_non_ground) {

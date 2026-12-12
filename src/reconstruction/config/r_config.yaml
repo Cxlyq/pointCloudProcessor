@@ -84,7 +84,7 @@ reconstruction_g_poisson_ng_obb_pt_node:
     normal_radius: 20.0
     normal_max_nn: 15
     # 白模保存功能
-    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/City/02/"
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/02/"
     enable_terrain_mesh_saving: false
     enable_architecture_mesh_saving: false
     enable_combined_mesh_saving: false
@@ -146,10 +146,10 @@ reconstruction_g_poisson_ng_geo_pt_node:
     normal_radius: 20.0
     normal_max_nn: 15
     # 离线 GeoJSON 建筑先验参数（buildings_geojson_path 留空时自动读取 dataset_dir/overture_buildings.geojson）
-    dataset_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/City/01/dense"
+    dataset_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/City/02/"
     buildings_geojson_path: ""
     # 建筑白模几何形态："footprint"（精确轮廓拉伸）或 "obb"（最小旋转矩形包围盒）
-    building_mesh_mode: "footprint"
+    building_mesh_mode: "obb"
     building_query_radius_m: 4600.0
     building_ground_search_radius: 30.0
     min_building_area_m2: 10.0
@@ -162,13 +162,13 @@ reconstruction_g_poisson_ng_geo_pt_node:
     nonground_height_margin_m: 3.0
     nonground_height_min_pts: 3
     # 点云命中过滤器：开启后过滤掉未被非地面点云实际打到的先验建筑，大幅减少建筑数量（约减少 80%）并加速重建与配准
-    enable_pointcloud_hit_filter: true
+    enable_pointcloud_hit_filter: false
     pointcloud_hit_margin_m: 3.0
-    pointcloud_hit_min_pts: 5
+    pointcloud_hit_min_pts: 15
     pointcloud_hit_min_height_above_ground: 2.0
     building_color: [0.9, 0.9, 0.9]
     # 白模保存功能
-    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/City/01/dense/"
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/City/02/"
     enable_terrain_mesh_saving: false
     enable_architecture_mesh_saving: false
     enable_combined_mesh_saving: false

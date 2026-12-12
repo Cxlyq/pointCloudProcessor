@@ -34,3 +34,9 @@ parallel_dbscan_node:
     # 贴地低矮扁平噪点团过滤参数
     min_cluster_height: 6.0
     max_horizontal_to_height_ratio: 10.0
+
+    # 聚类点云着色与本地落盘功能
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/02/pc/"
+    enable_colored_pc_saving: false
+    # 是否同时将未聚类/被过滤的噪声点 (label == -1) 涂为灰色并落盘；false 时仅保存有效聚类簇
+    save_noise_points: false

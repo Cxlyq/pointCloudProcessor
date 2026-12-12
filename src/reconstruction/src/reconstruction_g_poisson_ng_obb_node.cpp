@@ -10,6 +10,7 @@
 #include <filesystem>
 
 #include "rclcpp/rclcpp.hpp"
+#include "rclcpp/version.h"
 // 引入 message_filters 实现时间同步
 #if __has_include("message_filters/subscriber.hpp")
 #include "message_filters/subscriber.hpp"
@@ -104,7 +105,7 @@ public:
         auto qos = rclcpp::QoS(rclcpp::KeepLast(5))
             .reliable()
             .durability_volatile();
-#if __has_include("message_filters/subscriber.hpp")
+#if RCLCPP_VERSION_GTE(28, 0, 0)
         ground_sub_.subscribe(this, sub_g_topic, qos);
         cluster_sub_.subscribe(this, sub_c_topic, qos);
 #else
