@@ -21,7 +21,7 @@ parallel_dbscan_node:
     enable_range_balancing: true
 
     # DBSCAN 算法参数
-    cluster_eps: 40.0
+    cluster_eps: 50.0
     cluster_min_samples: 12
 
     # 聚类最大限制参数 (解决长方体白模铺满地面问题)
@@ -36,7 +36,7 @@ parallel_dbscan_node:
     max_horizontal_to_height_ratio: 10.0
 
     # 聚类点云着色与本地落盘功能
-    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/02/pc/"
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/03/pc/"
     enable_colored_pc_saving: false
     # 是否同时将未聚类/被过滤的噪声点 (label == -1) 涂为灰色并落盘；false 时仅保存有效聚类簇
     save_noise_points: false

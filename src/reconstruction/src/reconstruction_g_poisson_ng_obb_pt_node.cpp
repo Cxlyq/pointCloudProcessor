@@ -100,8 +100,14 @@ static Eigen::Vector3d gps_to_enu(
 // ─────────────────────────────────────────────────────────────────────────────
 class ReconstructionPoissonOBBPTNode : public rclcpp::Node {
 public:
-    // 近似时间同步：地面点云 + 聚类点云 + 载机状态（三路同步）
-    using SyncPolicy = message_filters::sync_policies::ApproximateTime<
+    // 近似时间同步：
+    //   - SyncPolicy2：关闭建筑物白模时仅同步 地面点云 + 载机状态（无需上游聚类节点）
+    //   - SyncPolicy3：开启建筑物白模时同步 地面点云 + 聚类点云 + 载机状态
+    using SyncPolicy2 = message_filters::sync_policies::ApproximateTime<
+        pc_msgs::msg::O3DPointCloud,
+        pc_msgs::msg::PlaneState>;
+
+    using SyncPolicy3 = message_filters::sync_policies::ApproximateTime<
         pc_msgs::msg::O3DPointCloud,
         pc_msgs::msg::ClusteredPointCloud,
         pc_msgs::msg::PlaneState>;
@@ -113,6 +119,7 @@ public:
         this->declare_parameter<std::string>("sub_ground_topic", "/gs/ground_pointcloud");
         this->declare_parameter<std::string>("sub_cluster_topic", "/clustering/clustered_pointcloud");
         this->declare_parameter<std::string>("pub_mesh_topic", "/reconstruction/white_mesh");
+        this->declare_parameter<bool>("enable_architecture_mesh", true);
         this->declare_parameter<int>("min_cluster_size", 15);
         this->declare_parameter<bool>("enable_sub_ground_filter", true);
         this->declare_parameter<double>("sub_ground_clearance", 0.5);
@@ -175,6 +182,7 @@ public:
         auto sub_c_topic  = this->get_parameter("sub_cluster_topic").as_string();
         auto pub_m_topic  = this->get_parameter("pub_mesh_topic").as_string();
 
+        enable_architecture_mesh_ = this->get_parameter("enable_architecture_mesh").as_bool();
         min_cluster_size_         = this->get_parameter("min_cluster_size").as_int();
         enable_sub_ground_filter_ = this->get_parameter("enable_sub_ground_filter").as_bool();
         sub_ground_clearance_     = this->get_parameter("sub_ground_clearance").as_double();
@@ -261,7 +269,7 @@ public:
 
         // 3. 保存目录初始化
         bool need_saving = enable_terrain_mesh_saving_ ||
-                           enable_architecture_mesh_saving_ ||
+                           (enable_architecture_mesh_ && enable_architecture_mesh_saving_) ||
                            enable_combined_mesh_saving_;
         if (need_saving && !data_saved_dir_.empty()) {
             if (data_saved_dir_.back() != '/' && data_saved_dir_.back() != '\\')
@@ -276,27 +284,39 @@ public:
         // 4. 预加载高压塔模型到内存
         load_tower_model();
 
-        // 5. 创建三路时间同步订阅者
-        // 上游三路消息（地面点云 / 聚类点云 / 载机状态）共享同一时间戳，
-        // 使用 ApproximateTime + 较小 slop 保证帧级对应，防止跨帧错配
+        // 5. 创建时间同步订阅者
+        // 上游各路消息共享同一时间戳，使用 ApproximateTime + 较小 slop 保证帧级对应，防止跨帧错配；
+        // 关闭建筑物白模时不订阅聚类点云，仅同步地面点云与载机状态
         auto qos = rclcpp::QoS(rclcpp::KeepLast(5))
             .reliable()
             .durability_volatile();
 #if RCLCPP_VERSION_GTE(28, 0, 0)
         ground_sub_.subscribe(this, sub_g_topic, qos);
-        cluster_sub_.subscribe(this, sub_c_topic, qos);
         plane_state_sub_.subscribe(this, sub_plane_state_topic_, qos);
+        if (enable_architecture_mesh_) {
+            cluster_sub_.subscribe(this, sub_c_topic, qos);
+        }
 #else
         ground_sub_.subscribe(this, sub_g_topic, qos.get_rmw_qos_profile());
-        cluster_sub_.subscribe(this, sub_c_topic, qos.get_rmw_qos_profile());
         plane_state_sub_.subscribe(this, sub_plane_state_topic_, qos.get_rmw_qos_profile());
+        if (enable_architecture_mesh_) {
+            cluster_sub_.subscribe(this, sub_c_topic, qos.get_rmw_qos_profile());
+        }
 #endif
 
-        sync_ = std::make_shared<message_filters::Synchronizer<SyncPolicy>>(
-            SyncPolicy(10), ground_sub_, cluster_sub_, plane_state_sub_);
-        sync_->setMaxIntervalDuration(rclcpp::Duration::from_seconds(sync_slop_sec_));
-        sync_->registerCallback(
-            std::bind(&ReconstructionPoissonOBBPTNode::sync_callback, this, _1, _2, _3));
+        if (enable_architecture_mesh_) {
+            sync3_ = std::make_shared<message_filters::Synchronizer<SyncPolicy3>>(
+                SyncPolicy3(10), ground_sub_, cluster_sub_, plane_state_sub_);
+            sync3_->setMaxIntervalDuration(rclcpp::Duration::from_seconds(sync_slop_sec_));
+            sync3_->registerCallback(
+                std::bind(&ReconstructionPoissonOBBPTNode::sync3_callback, this, _1, _2, _3));
+        } else {
+            sync2_ = std::make_shared<message_filters::Synchronizer<SyncPolicy2>>(
+                SyncPolicy2(10), ground_sub_, plane_state_sub_);
+            sync2_->setMaxIntervalDuration(rclcpp::Duration::from_seconds(sync_slop_sec_));
+            sync2_->registerCallback(
+                std::bind(&ReconstructionPoissonOBBPTNode::sync2_callback, this, _1, _2));
+        }
 
         // ── 6. 创建 Service 客户端（使用独立回调组 + 独立 Executor）────────
         // 原因：sync_callback 本身已在主 Executor 中执行；若在其内部调用
@@ -326,16 +346,19 @@ public:
         RCLCPP_INFO(this->get_logger(),
             "[*] ReconstructionPoissonOBBPT node ready.\n"
             "    Ground topic : %s\n"
-            "    Cluster topic: %s\n"
+            "    Cluster topic: %s (%s)\n"
             "    Plane state  : %s\n"
             "    Tower service: %s (radius=%.1f km)\n"
             "    Sync slop    : %.3f s\n"
+            "    Architecture : %s\n"
             "    Sub-ground filter: %s (clearance=%.2f m), OBB clamp: %s (clearance=%.2f m)\n"
             "    Powerline    : %s (mode=%s, auto_yaw=%s, radius=%.2f m, sag=%.3f)",
-            sub_g_topic.c_str(), sub_c_topic.c_str(),
+            sub_g_topic.c_str(),
+            sub_c_topic.c_str(), enable_architecture_mesh_ ? "enabled" : "disabled",
             sub_plane_state_topic_.c_str(),
             tower_query_service_.c_str(), tower_query_radius_km_,
             sync_slop_sec_,
+            enable_architecture_mesh_ ? "enabled" : "disabled",
             enable_sub_ground_filter_ ? "true" : "false", sub_ground_clearance_,
             enable_obb_ground_clamp_ ? "true" : "false", obb_ground_clearance_,
             powerline_cfg_.enabled ? "enabled" : "disabled",
@@ -423,16 +446,33 @@ private:
         }
     }
 
-    // 主同步回调：重建 + 高压塔插入（三路严格同帧）
-    void sync_callback(
+    // 同步回调入口
+    void sync2_callback(
+        const pc_msgs::msg::O3DPointCloud::ConstSharedPtr& ground_msg,
+        const pc_msgs::msg::PlaneState::ConstSharedPtr& plane_state_msg)
+    {
+        process_frame(ground_msg, nullptr, plane_state_msg);
+    }
+
+    void sync3_callback(
+        const pc_msgs::msg::O3DPointCloud::ConstSharedPtr& ground_msg,
+        const pc_msgs::msg::ClusteredPointCloud::ConstSharedPtr& cluster_msg,
+        const pc_msgs::msg::PlaneState::ConstSharedPtr& plane_state_msg)
+    {
+        process_frame(ground_msg, cluster_msg, plane_state_msg);
+    }
+
+    // 主帧处理：重建 + 高压塔插入（同帧同步）
+    void process_frame(
         const pc_msgs::msg::O3DPointCloud::ConstSharedPtr& ground_msg,
         const pc_msgs::msg::ClusteredPointCloud::ConstSharedPtr& cluster_msg,
         const pc_msgs::msg::PlaneState::ConstSharedPtr& plane_state_msg)
     {
         auto start_time = std::chrono::high_resolution_clock::now();
 
-        const size_t ground_points_count  = ground_msg->points.size() / 3;
-        const size_t cluster_points_count = cluster_msg->points.size() / 3;
+        const size_t ground_points_count = ground_msg->points.size() / 3;
+        const size_t cluster_points_count =
+            (enable_architecture_mesh_ && cluster_msg) ? (cluster_msg->points.size() / 3) : 0;
 
         auto combined_mesh    = std::make_shared<open3d::geometry::TriangleMesh>();
         auto architecture_mesh = std::make_shared<open3d::geometry::TriangleMesh>();
@@ -499,7 +539,7 @@ private:
         }
 
         // ─── 阶段 2：非地面聚类 OBB 重建 ──────────────────────────────────
-        if (cluster_points_count > 0) {
+        if (enable_architecture_mesh_ && cluster_msg && cluster_points_count > 0) {
             auto cluster_pcd_full = std::make_shared<open3d::geometry::PointCloud>();
             cluster_pcd_full->points_.reserve(cluster_points_count);
             for (size_t i = 0; i < cluster_points_count; ++i) {
@@ -569,7 +609,8 @@ private:
                 open3d::io::WriteTriangleMesh(
                     data_saved_dir_ + "terrain_" + ts + ".ply", *final_terrain_mesh);
             }
-            if (enable_architecture_mesh_saving_ && !architecture_mesh->vertices_.empty()) {
+            if (enable_architecture_mesh_ && enable_architecture_mesh_saving_ &&
+                !architecture_mesh->vertices_.empty()) {
                 open3d::io::WriteTriangleMesh(
                     data_saved_dir_ + "architecture_" + ts + ".ply", *architecture_mesh);
             }
@@ -810,6 +851,7 @@ private:
     }
 
     // ── 参数（继承自 obb 节点）────────────────────────────────────────────
+    bool   enable_architecture_mesh_{true};
     int    min_cluster_size_;
     bool   enable_sub_ground_filter_;
     double sub_ground_clearance_;
@@ -851,7 +893,8 @@ private:
     message_filters::Subscriber<pc_msgs::msg::O3DPointCloud>       ground_sub_;
     message_filters::Subscriber<pc_msgs::msg::ClusteredPointCloud> cluster_sub_;
     message_filters::Subscriber<pc_msgs::msg::PlaneState>          plane_state_sub_;
-    std::shared_ptr<message_filters::Synchronizer<SyncPolicy>>     sync_;
+    std::shared_ptr<message_filters::Synchronizer<SyncPolicy2>>    sync2_;
+    std::shared_ptr<message_filters::Synchronizer<SyncPolicy3>>    sync3_;
 
     // Service Client 专属回调组与 Executor（与主 Executor 完全隔离）
     rclcpp::CallbackGroup::SharedPtr                               srv_cbg_;
