@@ -24,12 +24,12 @@ gmz_node:
     outlier_z_threshold: 3.0
     enable_slope_interpolation: true
     enable_roof_suppression: true
-    roof_max_step_slope: 0.35
-    roof_step_tolerance: 2.5
+    roof_max_step_slope: 0.20
+    roof_step_tolerance: 2.0
     roof_max_cells: 60
     roof_min_height_diff: 5.0
     # 保存点云功能
-    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/04/pc/"
+    data_saved_dir: "/home/asahichinn/Documents/codes/pointCloudProcessor/dataset/result/Wild/03/pc/"
     enable_sparse_ground_points_saving: false
     enable_ground_points_saving: false
     enable_non_ground_points_saving: false
