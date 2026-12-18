@@ -1679,28 +1679,28 @@ private:
             // Aligned mesh is already in world coordinates. Navigation drives only the camera.
             std::lock_guard<std::mutex> lock(mutex_);
             offline_frames_.push_back({current_nav_, mesh, {}});
-            return;
-        }
-        // 5. 线程安全的数据投递
-        bool superseded_previous_mesh = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (new_mesh_available_) {
-                ++superseded_mesh_count_;
-                superseded_previous_mesh = true;
+        } else {
+            // 5. 线程安全的数据投递
+            bool superseded_previous_mesh = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (new_mesh_available_) {
+                    ++superseded_mesh_count_;
+                    superseded_previous_mesh = true;
+                }
+                latest_mesh_ = mesh;
+                latest_mesh_received_at_ = mesh_received_at;
+                latest_mesh_source_timestamp_ =
+                    mesh_source_timestamp;
+                new_mesh_available_ = true;
             }
-            latest_mesh_ = mesh;
-            latest_mesh_received_at_ = mesh_received_at;
-            latest_mesh_source_timestamp_ =
-                mesh_source_timestamp;
-            new_mesh_available_ = true;
+            RecordReceivedMesh(
+                mesh_received_at,
+                std::chrono::steady_clock::now(),
+                num_vertices,
+                num_triangles,
+                superseded_previous_mesh);
         }
-        RecordReceivedMesh(
-            mesh_received_at,
-            std::chrono::steady_clock::now(),
-            num_vertices,
-            num_triangles,
-            superseded_previous_mesh);
 
         static size_t rx_frame_seq = 0;
         ++rx_frame_seq;
